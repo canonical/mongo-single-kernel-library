@@ -271,32 +271,6 @@ class ClusterProvider(Object):
                     relation.id, [ClusterStateKeys.OAUTH_CA.value]
                 )
 
-    def update_oauth_ca_to_mongos(self) -> None:
-        """Publish or withdraw the peer CA bundle on established mongos relations.
-
-        Raises:
-            DeferrableFailedHookChecksError: If the checks fail but can be retried later.
-            NonDeferrableFailedHookChecksError: If the checks fail and cannot be retried later.
-        """
-        if not self.state.is_role(MongoDBRoles.CONFIG_SERVER):
-            return
-
-        self.assert_pass_hook_checks()
-
-        oauth_ca = self.state.app_peer_data.oauth_ca
-        for relation in self.state.cluster_relations:
-            if not self.data_interface.fetch_relation_field(relation.id, "database"):
-                logger.info("Database Requested event has not run yet, skipping.")
-                continue
-            if oauth_ca:
-                self.data_interface.update_relation_data(
-                    relation.id, {ClusterStateKeys.OAUTH_CA.value: oauth_ca}
-                )
-            else:
-                self.data_interface.delete_relation_data(
-                    relation.id, [ClusterStateKeys.OAUTH_CA.value]
-                )
-
     def update_ldap_hash_to_mongos(self, hashed_data: str) -> None:
         """Sends the hash to mongos to confirm we are integrated with the same units."""
         try:

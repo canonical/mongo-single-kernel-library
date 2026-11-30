@@ -363,8 +363,8 @@ def test_mongos_oauth_without_conflict(mongodb_config_manager, mocker):
     assert providers[0]["issuer"] == "https://config-server-issuer.example"
     assert providers[0]["audience"] == "mongos-client"
     assert rendered["setParameter"]["authenticationMechanisms"] == "SCRAM-SHA-256,MONGODB-OIDC"
-    assert rendered["security"]["authorization"] == "enabled"
-    assert "ldap" not in rendered["security"]
+    assert "authorization" not in rendered.get("security", {})
+    assert "ldap" not in rendered.get("security", {})
     read.assert_not_called()
 
 

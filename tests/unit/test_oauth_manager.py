@@ -341,6 +341,10 @@ def test_mongos_setups_issuer_from_cluster_relation(mongos_ctx, mongodb_containe
             json.loads(parameters["setParameter"]["oidcIdentityProviders"])[0]["issuer"]
             == "https://issuer.example"
         )
+        assert "security" not in parameters
+        assert "authorization" not in scenario.charm.operator.config_manager.build_config().get(
+            "security", {}
+        )
 
 
 @pytest.mark.parametrize("leader", [True, False])

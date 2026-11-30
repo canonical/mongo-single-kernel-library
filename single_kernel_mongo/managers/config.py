@@ -476,7 +476,7 @@ class MongoConfigManager(FileBasedConfigManager, ABC):
             provider["serverCAFile"] = str(ca_file)
 
         return {
-            "security": {"authorization": "enabled"},
+            **({"security": {"authorization": "enabled"}} if self.auth else {}),
             "setParameter": {
                 "authenticationMechanisms": "SCRAM-SHA-256,MONGODB-OIDC",
                 "oidcIdentityProviders": json.dumps([provider]),
@@ -759,11 +759,8 @@ class MongoDBConfigManager(MongoConfigManager):
         """
         if self.state.app_peer_data.role != MongoDBRoles.REPLICATION:
             return {}
-        ca_file = self.workload.paths.oauth_ca_file
         return self._build_oauth_parameters(
-            self.state.app_peer_data.oauth_issuer,
-            self.state.app_peer_data.oauth_client_id,
-            ca_file_path=ca_file if self.workload.exists(ca_file) else None,
+            self.state.app_peer_data.oauth_issuer, self.state.app_peer_data.oauth_client_id
         )
 
     @override
@@ -797,11 +794,8 @@ class MongosConfigManager(MongoConfigManager):
     @override
     def oauth_parameters(self) -> dict[str, Any]:
         """Render OIDC settings from the config server's cluster relation."""
-        ca_file = self.workload.paths.oauth_ca_file
         return self._build_oauth_parameters(
-            self.state.cluster.oauth_issuer,
-            self.state.cluster.oauth_client_id,
-            ca_file_path=ca_file if self.workload.exists(ca_file) else None,
+            self.state.cluster.oauth_issuer, self.state.cluster.oauth_client_id
         )
 
     @property
