@@ -258,7 +258,7 @@ def test_on_certificate_removed_ca_replica_set_restarts_with_unreachable_issuer(
     state_in = replace(
         mongo_state(
             mongodb_container,
-            peer_data={"oauth-issuer": "https://new-issuer"},
+            peer_data={"oauth-issuer": "https://new-issuer", "oauth-client-id": "client-id"},
             relations={oauth, relation},
         ),
         secrets={oauth_secret, ca_secret},

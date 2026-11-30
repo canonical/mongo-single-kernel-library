@@ -4,13 +4,11 @@
 
 """Integration tests for OIDC authentication on a MongoDB replica set."""
 
-import json
 from uuid import uuid4
 
 import jubilant
 import pytest
 from pymongo.errors import OperationFailure
-from yaml import safe_load
 
 from single_kernel_mongo.config.statuses import OAuthStatuses
 from tests.integration.helpers.constants import DEPLOYMENT_TIMEOUT
@@ -18,13 +16,16 @@ from tests.integration.helpers.jubilant_common import (
     deploy_charm,
     ensure_app_number_units,
     existing_app,
-    mongodb_config_path,
-    read_remote_file,
-    run_command_on_server,
 )
 from tests.integration.helpers.jubilant_oidc import (
+    ENDPOINT_OAUTH,
+    ENDPOINT_OAUTH_CERT,
+    ENDPOINT_OAUTH_CERT_PROVIDER,
     OAUTH_CERT_OFFER,
     OAUTH_OFFER,
+    assert_not_oidc_ca_file,
+    assert_not_oidc_ca_reference_in_config,
+    assert_not_oidc_identity_provider,
     configure_authentik_signing_key,
     consume_authentik_offers,
     create_authentik_user_and_group,
@@ -32,7 +33,6 @@ from tests.integration.helpers.jubilant_oidc import (
     deploy_authentik,
     generate_mongodb_oidc_client,
     get_oidc_access_token,
-    oauth_ca_path,
     teardown_authentik_offers,
 )
 from tests.integration.helpers.status_helpers import (
@@ -94,7 +94,7 @@ def test_integrate_oauth_only(juju: jubilant.Juju, juju_k8s_model: jubilant.Juju
     app_name = existing_app(juju)
     assert app_name
 
-    juju.integrate(f"{app_name}:oauth", f"{OAUTH_OFFER}:oauth")
+    juju.integrate(f"{app_name}:{ENDPOINT_OAUTH}", f"{OAUTH_OFFER}:{ENDPOINT_OAUTH}")
 
     juju.wait(
         lambda status: are_agents_idle(status, app_name, idle_period=30, unit_count=3)
@@ -115,7 +115,9 @@ def test_integrate_oauth_certificates(juju: jubilant.Juju) -> None:
     """Receiving the issuer CA enables OIDC on all three replicas."""
     app_name = existing_app(juju)
     assert app_name
-    juju.integrate(f"{app_name}:oauth-certificate-transfer", f"{OAUTH_CERT_OFFER}:send-ca-cert")
+    juju.integrate(
+        f"{app_name}:{ENDPOINT_OAUTH_CERT}", f"{OAUTH_CERT_OFFER}:{ENDPOINT_OAUTH_CERT_PROVIDER}"
+    )
 
     juju.wait(
         lambda status: are_apps_active_and_agents_idle(
@@ -156,14 +158,14 @@ def test_remove_oauth_blocks_and_prevents_writes(
     app_name = existing_app(juju)
     assert app_name
     token = get_oidc_access_token(juju, juju_k8s_model, substrate, app_name)
-    juju.remove_relation(f"{app_name}:oauth", f"{OAUTH_OFFER}:oauth")
+    juju.remove_relation(f"{app_name}:{ENDPOINT_OAUTH}", f"{OAUTH_OFFER}:{ENDPOINT_OAUTH}")
 
     juju.wait(
         lambda status: are_agents_idle(status, app_name, idle_period=30, unit_count=3)
         and does_status_match(
             model_status=status,
-            expected_unit_statuses={app_name: [OAuthStatuses.OAUTH_REQUIRED.value]},
-            expected_app_statuses={},
+            expected_unit_statuses={},
+            expected_app_statuses={app_name: [OAuthStatuses.MISSING_OAUTH_RELATION.value]},
         )
         and none_is_restarting(status, juju, app_name),
         timeout=DEPLOYMENT_TIMEOUT,
@@ -175,6 +177,9 @@ def test_remove_oauth_blocks_and_prevents_writes(
         with pytest.raises(OperationFailure):
             client.app.reports.insert_one({"_id": uuid4().hex, "number": 2})
 
+    for unit in juju.status().get_units(app_name):
+        assert_not_oidc_identity_provider(juju, substrate, unit)
+
 
 def test_restore_oauth_then_remove_certificates_prevents_writes(
     juju: jubilant.Juju, substrate: Substrate, juju_k8s_model: jubilant.Juju
@@ -182,7 +187,7 @@ def test_restore_oauth_then_remove_certificates_prevents_writes(
     """Restoring OAuth enables access; removing its self-signed CA blocks it again."""
     app_name = existing_app(juju)
     assert app_name
-    juju.integrate(f"{app_name}:oauth", f"{OAUTH_OFFER}:oauth")
+    juju.integrate(f"{app_name}:{ENDPOINT_OAUTH}", f"{OAUTH_OFFER}:{ENDPOINT_OAUTH}")
     juju.wait(
         lambda status: are_apps_active_and_agents_idle(
             status, app_name, idle_period=30, unit_count=3
@@ -198,7 +203,7 @@ def test_restore_oauth_then_remove_certificates_prevents_writes(
         assert client.app.reports.insert_one({"_id": uuid4().hex, "number": 3}).acknowledged
 
     juju.remove_relation(
-        f"{app_name}:oauth-certificate-transfer", f"{OAUTH_CERT_OFFER}:send-ca-cert"
+        f"{app_name}:{ENDPOINT_OAUTH_CERT}", f"{OAUTH_CERT_OFFER}:{ENDPOINT_OAUTH_CERT_PROVIDER}"
     )
     juju.wait(
         lambda status: are_agents_idle(status, app_name, idle_period=30, unit_count=3)
@@ -214,12 +219,8 @@ def test_restore_oauth_then_remove_certificates_prevents_writes(
     )
 
     for unit in juju.status().get_units(app_name):
-        run_command_on_server(juju, substrate, unit, f"test ! -e {oauth_ca_path(substrate)}")
-        configuration = safe_load(
-            read_remote_file(juju, substrate, unit, mongodb_config_path(substrate))
-        )
-        providers = json.loads(configuration["setParameter"]["oidcIdentityProviders"])
-        assert "serverCAFile" not in providers[0], f"{unit} still references the removed CA"
+        assert_not_oidc_ca_file(juju, substrate, unit)
+        assert_not_oidc_ca_reference_in_config(juju, substrate, unit)
 
     with generate_mongodb_oidc_client(juju, substrate, app_name, token) as client:
         with pytest.raises(OperationFailure):
@@ -230,7 +231,7 @@ def test_teardown(juju: jubilant.Juju, juju_k8s_model: jubilant.Juju) -> None:
     """Remove the remaining OAuth relation and clean up cross-model offers."""
     app_name = existing_app(juju)
     assert app_name
-    juju.remove_relation(f"{app_name}:oauth", f"{OAUTH_OFFER}:oauth")
+    juju.remove_relation(f"{app_name}:{ENDPOINT_OAUTH}", f"{OAUTH_OFFER}:{ENDPOINT_OAUTH}")
     juju.wait(
         lambda status: are_apps_active_and_agents_idle(
             status, app_name, idle_period=30, unit_count=3

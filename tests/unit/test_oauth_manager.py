@@ -505,7 +505,7 @@ def test_oauth_relation_does_not_block_supported_roles(
         mongo_state(
             mongodb_container,
             role=role,
-            peer_data={"oauth-issuer": "https://new-issuer"},
+            peer_data={"oauth-issuer": "https://new-issuer", "oauth-client-id": "client-id"},
             relations={oauth},
         ),
         secrets={secret},
@@ -515,6 +515,39 @@ def test_oauth_relation_does_not_block_supported_roles(
             OAuthStatuses.ACTIVE_IDLE.value
         ]
         assert scenario.charm.operator.oauth_manager.get_statuses("unit") == []
+
+
+@pytest.mark.parametrize("role", [MongoDBRoles.REPLICATION, MongoDBRoles.CONFIG_SERVER])
+@pytest.mark.parametrize(
+    "peer_data",
+    [
+        pytest.param({"oauth-issuer": "https://new-issuer"}, id="missing-client-id"),
+        pytest.param({"oauth-client-id": "client-id"}, id="missing-issuer"),
+    ],
+)
+def test_oauth_relation_waits_for_missing_half_of_provider_data(
+    mongodb_ctx, mongodb_container, registered_oauth, role, peer_data
+):
+    """Both the issuer and the client id are required before OAuth is active.
+
+    Only one of the two being stored (e.g. because the other half of a
+    configure_oauth() write is still pending or was deferred) must not be
+    reported as active.
+    """
+    oauth, secret = registered_oauth
+    state_in = replace(
+        mongo_state(
+            mongodb_container,
+            role=role,
+            peer_data=peer_data,
+            relations={oauth},
+        ),
+        secrets={secret},
+    )
+    with mongodb_ctx(mongodb_ctx.on.collect_unit_status(), state_in) as scenario:
+        assert scenario.charm.operator.oauth_manager.get_statuses("unit", recompute=True) == [
+            OAuthStatuses.WAITING_FOR_OAUTH_DATA.value
+        ]
 
 
 @pytest.mark.parametrize("role", [MongoDBRoles.REPLICATION, MongoDBRoles.CONFIG_SERVER])
