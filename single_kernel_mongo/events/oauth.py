@@ -164,7 +164,7 @@ class OAuthEventHandler(Object):
     def _on_certificate_removed(self, event: CertificatesRemovedEvent) -> None:
         """Remove and propagate the removal of the identity provider's CA."""
         try:
-            self.manager.remove_certificates()
+            self.manager.remove_ca_certificates(event.relation_id)
         except (
             RollingOpsNoRelationError,
             DeferrableFailedHookChecksError,

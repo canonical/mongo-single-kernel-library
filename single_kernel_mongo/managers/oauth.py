@@ -271,17 +271,24 @@ class OAuthManager(Object, AbstractManagerStatus[CharmState]):
         self.dependent.cluster_manager.update_oauth_issuer_to_mongos()
         self.restart_replica_set_when_ready()
 
-    def remove_certificates(self) -> None:
+    def remove_ca_certificates(self, relation_id: int) -> None:
         """Remove and propagate the CA.
 
-        The leader clears the CA from application peer databag.
-        Config servers withdraw it from all Mongos through the cluster relation.
+        The leader clears the CA from application peer databag  only if no
+        other active oauth-certificate-transfer relation is currently providing
+        certificates. This check makes this function deferral safe.
+
+        Config servers withdraw the CA from all Mongos through the cluster relation.
         Replica sets request an asynchronous rolling restart if the configuration
         has changed.
         Followers will reconcile through peer relation events.
 
         We allow clean up even if there is a conflict with LDAP,
         because the relation is being removed.
+
+        Args:
+            relation_id: The id of the oauth-certificate-transfer relation that
+                was removed, as reported by the triggering event.
 
         Raises:
             RollingOpsNoRelationError: If an async lock is requested too early.
@@ -290,6 +297,21 @@ class OAuthManager(Object, AbstractManagerStatus[CharmState]):
             LdapAndOauthConflictError: LDAP and OIDC are mutual exclusivity is not respected.
         """
         if not self.charm.unit.is_leader():
+            return
+
+        remaining = {
+            cert
+            for rid, certs in self.certificate_transfer.get_all_certificates_by_relation().items()
+            for cert in certs
+            if rid != relation_id
+        }
+        if remaining:
+            logger.info(
+                "Skipping OAuth CA removal for relation %s: %s certificate still "
+                "provided by another oauth-certificate-transfer relation",
+                relation_id,
+                len(remaining),
+            )
             return
 
         self.state.app_peer_data.oauth_ca = None
