@@ -2,7 +2,7 @@
 # Copyright 2026 Canonical Ltd.
 # See LICENSE file for licensing details.
 
-"""Event handlers for the oauth and oaut-certificate-transfer relations."""
+"""Event handlers for the oauth and oauth-certificate-transfer relations."""
 
 from __future__ import annotations
 
@@ -142,9 +142,13 @@ class OAuthEventHandler(Object):
                 relation_id=event.relation_id
             )
         ):
+            logger.info(
+                "No OAuth CA certificates available on relation %s, skipping.",
+                event.relation_id,
+            )
             return
         try:
-            self.manager.store_certificates(ca_certs)
+            self.manager.store_ca_certificate(ca_certs)
         except (
             DeferrableFailedHookChecksError,
             LdapAndOauthConflictError,
@@ -160,7 +164,7 @@ class OAuthEventHandler(Object):
     def _on_certificate_removed(self, event: CertificatesRemovedEvent) -> None:
         """Remove and propagate the removal of the identity provider's CA."""
         try:
-            self.manager.remove_certificates()
+            self.manager.remove_ca_certificates(event.relation_id)
         except (
             RollingOpsNoRelationError,
             DeferrableFailedHookChecksError,
