@@ -129,6 +129,7 @@ def test_integrate_oauth_only(
     for unit in juju.status().get_units(config_server):
         assert_not_oidc_identity_provider(juju, substrate, unit)
 
+    # TODO: remove when https://github.com/canonical/authentik-server-operator/issues/138 is fixed
     configure_authentik_signing_key(juju, juju_k8s_model, config_server)
 
 
@@ -227,6 +228,7 @@ def test_restore_oauth_then_remove_certificates_prevents_writes(
         successes=3,
     )
 
+    # TODO: remove when https://github.com/canonical/authentik-server-operator/issues/138 is fixed
     configure_authentik_signing_key(juju, juju_k8s_model, config_server)
     token = get_oidc_access_token(
         juju, juju_k8s_model, substrate, config_server, ca_app_name=MONGOS_APP_NAME

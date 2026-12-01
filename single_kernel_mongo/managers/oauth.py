@@ -504,16 +504,16 @@ class OAuthManager(Object, AbstractManagerStatus[CharmState]):
         if oauth_relation is None and cert_relation:
             return OAuthState.MISSING_OAUTH_RELATION
 
+        provider = self.oauth_requirer.get_provider_info()
+        ca = self.state.app_peer_data.oauth_ca
+        if state := self._get_provider_connection_state(provider, ca):
+            return state
+
         if (
             not self.state.app_peer_data.oauth_issuer
             or not self.state.app_peer_data.oauth_client_id
         ):
             return OAuthState.WAITING_FOR_PROVIDER_DATA
-
-        provider = self.oauth_requirer.get_provider_info()
-        ca = self.state.app_peer_data.oauth_ca
-        if state := self._get_provider_connection_state(provider, ca):
-            return state
 
         return OAuthState.ACTIVE
 
