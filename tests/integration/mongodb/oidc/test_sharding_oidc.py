@@ -246,7 +246,10 @@ def test_restore_oauth_then_remove_certificates_prevents_writes(
         lambda status: are_agents_idle(status, *CLUSTER_COMPONENTS, MONGOS_APP_NAME, idle_period=30)
         and does_status_match(
             model_status=status,
-            expected_unit_statuses={config_server: [OAuthStatuses.ISSUER_TLS_ERROR.value]},
+            expected_unit_statuses={
+                config_server: [OAuthStatuses.ISSUER_TLS_ERROR.value],
+                MONGOS_APP_NAME: [OAuthStatuses.ISSUER_TLS_ERROR.value],
+            },
             expected_app_statuses={},
         )
         and none_is_restarting(status, juju, config_server),

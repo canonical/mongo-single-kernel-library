@@ -24,6 +24,7 @@ from single_kernel_mongo.config.statuses import (
     CharmStatuses,
     MongoDBStatuses,
     MongosStatuses,
+    OAuthStatuses,
 )
 from single_kernel_mongo.core.structured_config import MongoDBRoles
 from single_kernel_mongo.exceptions import (
@@ -35,6 +36,9 @@ from single_kernel_mongo.exceptions import (
     InvalidMongosTLSError,
     MissingMongosTLSError,
     NonDeferrableFailedHookChecksError,
+    OauthInvalidDiscoveryError,
+    OauthIssuerTLSError,
+    OauthIssuerUnreachableError,
     WaitingForACertError,
     WaitingForSecretsError,
     WorkloadServiceError,
@@ -46,6 +50,7 @@ from single_kernel_mongo.state.charm_state import CharmState
 from single_kernel_mongo.state.cluster_state import ClusterStateKeys
 from single_kernel_mongo.state.tls_state import SECRET_CA_LABEL
 from single_kernel_mongo.utils.mongo_connection import MongoConnection
+from single_kernel_mongo.utils.oauth_discovery import fetch_issuer_discovery
 from single_kernel_mongo.workload.mongos_workload import MongosWorkload
 
 if TYPE_CHECKING:
@@ -818,3 +823,23 @@ class ClusterRequirer(Object):
             if status := self.get_tls_status(internal=internal):
                 statuses.append(status)
         return statuses
+
+    def oauth_statuses(self) -> list[StatusObject]:
+        """Return statuses for the OAuth issuer forwarded by the config server, if any."""
+        issuer = self.state.cluster.oauth_issuer
+        client_id = self.state.cluster.oauth_client_id
+        if not issuer and not client_id:
+            return []
+
+        if not issuer or not client_id:
+            return [OAuthStatuses.WAITING_FOR_OAUTH_DATA.value]
+
+        try:
+            fetch_issuer_discovery(issuer, self.state.cluster.oauth_ca)
+        except OauthIssuerTLSError:
+            return [OAuthStatuses.ISSUER_TLS_ERROR.value]
+        except OauthIssuerUnreachableError:
+            return [OAuthStatuses.ISSUER_UNREACHABLE.value]
+        except OauthInvalidDiscoveryError:
+            return [OAuthStatuses.INVALID_DISCOVERY.value]
+        return []

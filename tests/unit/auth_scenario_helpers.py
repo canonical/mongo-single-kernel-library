@@ -227,7 +227,7 @@ def mock_issuer_tls(mocker):
         return response
 
     request = mocker.patch(
-        "single_kernel_mongo.managers.oauth.requests.get", side_effect=discovery_response
+        "single_kernel_mongo.utils.oauth_discovery.requests.get", side_effect=discovery_response
     )
     return SimpleNamespace(request=request)
 

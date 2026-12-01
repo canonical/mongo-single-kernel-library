@@ -796,6 +796,9 @@ class MongosOperator(OperatorProtocol, Object):
         if self.state.authentication_conflict:
             charm_statuses.append(AuthStatuses.LDAP_OAUTH_CONFLICT.value)
 
+        if statuses := self.cluster_manager.oauth_statuses():
+            charm_statuses += statuses
+
         if scope == "unit" and self.is_waiting_for_rolling_operation():
             charm_statuses.append(MongosStatuses.WAITING_FOR_RESTART.value)
 
