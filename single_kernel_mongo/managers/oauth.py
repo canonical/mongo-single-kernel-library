@@ -111,6 +111,10 @@ class OAuthManager(Object, AbstractManagerStatus[CharmState]):
         has changed.
         Followers will reconcile through peer relation events.
 
+        The CA is always obtained from the oauth-certificate-transfer relation rather
+        than trusted from app_peer_data, this way we remove the order dependency between
+        the two relations.
+
         Raises:
             DeferrableFailedHookChecksError: Preconditions are temporarily unmet
             NonDeferrableFailedHookChecksError: OAuth is integrated with a shard.
@@ -126,14 +130,24 @@ class OAuthManager(Object, AbstractManagerStatus[CharmState]):
         self._assert_pass_hook_checks()
 
         provider = self.oauth_requirer.get_provider_info()
-        ca = self.state.app_peer_data.oauth_ca
+        ca = self._live_oauth_ca_certificates()
         if provider is None or not self._is_valid_provider(provider, ca):
             return
 
         self.state.app_peer_data.oauth_issuer = provider.issuer_url
         self.state.app_peer_data.oauth_client_id = provider.client_id
+        self.state.app_peer_data.oauth_ca = ca
+        self.dependent.cluster_manager.update_oauth_ca_to_mongos()
         self.dependent.cluster_manager.update_oauth_issuer_to_mongos()
         self.restart_replica_set_when_ready()
+
+    def _live_oauth_ca_certificates(self) -> str | None:
+        """Read the CA currently provided by the oauth-certificate-transfer relation, if any."""
+        relation = self.state.oauth_cert_relation
+        if relation is None or not relation.active:
+            return None
+        certificates = self.certificate_transfer.get_all_certificates(relation_id=relation.id)
+        return "\n".join(sorted(certificates)) if certificates else None
 
     def _is_valid_provider(self, provider: OauthProviderConfig | None, ca: str | None) -> bool:
         """Validate the issuer URL and discovery document against the relation data.
