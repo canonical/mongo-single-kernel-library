@@ -141,7 +141,7 @@ def test_oauth_info_changed_shares_issuer_and_requests_restart_replica_set(
         assert json.loads(parameters["oidcIdentityProviders"]) == [
             {
                 "issuer": "https://10.0.0.3",
-                "audience": "mongodb",
+                "audience": "client-id",
                 "authNamePrefix": "oauth",
                 "principalName": "sub",
                 "useAuthorizationClaim": True,
@@ -163,7 +163,7 @@ def test_oauth_info_changed_does_not_restart_unchanged_configuration_replica_set
     state_in = replace(
         mongo_state(
             mongodb_container,
-            peer_data={"oauth-issuer": "https://issuer.example"},
+            peer_data={"oauth-issuer": "https://issuer.example", "oauth-client-id": "client-id"},
             relations={oauth_relation(client_id="client-id", client_secret_id=secret.id)},
         ),
         secrets={secret},
@@ -187,7 +187,9 @@ def test_oauth_info_removed_clears_issuer_and_requests_restart_replica_set(
 ):
     oauth = oauth_relation()
     state_in = mongo_state(
-        mongodb_container, peer_data={"oauth-issuer": "https://issuer.example"}, relations={oauth}
+        mongodb_container,
+        peer_data={"oauth-issuer": "https://issuer.example", "oauth-client-id": "client-id"},
+        relations={oauth},
     )
     with mongodb_ctx(
         mongodb_ctx.on.relation_broken(get_relation(state_in, "oauth")), state_in
@@ -202,6 +204,10 @@ def test_oauth_info_removed_clears_issuer_and_requests_restart_replica_set(
     assert (
         "oauth-issuer" not in get_relation(state_out, PeerRelationNames.PEERS.value).local_app_data
     )
+    assert (
+        "oauth-client-id"
+        not in get_relation(state_out, PeerRelationNames.PEERS.value).local_app_data
+    )
     restart.assert_called_once_with(force=False)
 
 
@@ -211,7 +217,9 @@ def test_oauth_provider_update_changes_issuer_replica_set(
     oauth, secret = registered_oauth
     state_in = replace(
         mongo_state(
-            mongodb_container, peer_data={"oauth-issuer": "https://old-issuer"}, relations={oauth}
+            mongodb_container,
+            peer_data={"oauth-issuer": "https://old-issuer", "oauth-client-id": "old-client-id"},
+            relations={oauth},
         ),
         secrets={secret},
     )
@@ -228,6 +236,10 @@ def test_oauth_provider_update_changes_issuer_replica_set(
     assert (
         get_relation(state_out, PeerRelationNames.PEERS.value).local_app_data["oauth-issuer"]
         == "https://new-issuer"
+    )
+    assert (
+        get_relation(state_out, PeerRelationNames.PEERS.value).local_app_data["oauth-client-id"]
+        == "client-id"
     )
     restart.assert_called_once_with(force=False)
 
@@ -257,7 +269,7 @@ def test_oauth_follower_restarts_from_shared_issuer_replica_set(
     state_in = mongo_state(
         mongodb_container,
         leader=False,
-        peer_data={"oauth-issuer": "https://10.0.0.3"},
+        peer_data={"oauth-issuer": "https://10.0.0.3", "oauth-client-id": "client-id"},
         peers_data={1: {}},
     )
     peer = get_relation(state_in, PeerRelationNames.PEERS.value)
@@ -276,13 +288,19 @@ def test_oauth_info_removed_config_server_publishes_removal(
     mongodb_ctx, mongodb_container, mocker, config_server_relations
 ):
     first, second, pending = config_server_relations
-    first = replace(first, local_app_data={"oauth-issuer": "https://first-issuer"})
-    second = replace(second, local_app_data={"oauth-issuer": "https://first-issuer"})
+    first = replace(
+        first,
+        local_app_data={"oauth-issuer": "https://first-issuer", "oauth-client-id": "first-client"},
+    )
+    second = replace(
+        second,
+        local_app_data={"oauth-issuer": "https://first-issuer", "oauth-client-id": "first-client"},
+    )
     oauth = oauth_relation("https://first-issuer")
     state_in = mongo_state(
         mongodb_container,
         role=MongoDBRoles.CONFIG_SERVER,
-        peer_data={"oauth-issuer": "https://first-issuer"},
+        peer_data={"oauth-issuer": "https://first-issuer", "oauth-client-id": "first-client"},
         relations={first, second, pending, oauth},
     )
     with mongodb_ctx(
@@ -297,6 +315,12 @@ def test_oauth_info_removed_config_server_publishes_removal(
     assert (
         "oauth-issuer" not in get_relation(state_out, PeerRelationNames.PEERS.value).local_app_data
     )
+    assert "oauth-client-id" not in state_out.get_relation(first.id).local_app_data
+    assert "oauth-client-id" not in state_out.get_relation(second.id).local_app_data
+    assert (
+        "oauth-client-id"
+        not in get_relation(state_out, PeerRelationNames.PEERS.value).local_app_data
+    )
     restart.assert_not_called()
 
 
@@ -305,7 +329,7 @@ def test_mongos_setups_issuer_from_cluster_relation(mongos_ctx, mongodb_containe
     cluster = Relation(
         endpoint="cluster",
         remote_app_name="config-server",
-        remote_app_data={"oauth-issuer": "https://issuer.example"},
+        remote_app_data={"oauth-issuer": "https://issuer.example", "oauth-client-id": "client-id"},
     )
     state_in = mongos_state(mongodb_container, leader=leader, relations={cluster})
     with mongos_ctx(mongos_ctx.on.collect_unit_status(), state_in) as scenario:
@@ -316,6 +340,10 @@ def test_mongos_setups_issuer_from_cluster_relation(mongos_ctx, mongodb_containe
         assert (
             json.loads(parameters["setParameter"]["oidcIdentityProviders"])[0]["issuer"]
             == "https://issuer.example"
+        )
+        assert "security" not in parameters
+        assert "authorization" not in scenario.charm.operator.config_manager.build_config().get(
+            "security", {}
         )
 
 
@@ -333,7 +361,12 @@ def test_mongos_issuer_change_requests_async_restart(
     mongos_ctx, mongodb_container, mongos_oauth_restart, mongos_cluster, leader, issuer
 ):
     cluster = replace(
-        mongos_cluster, remote_app_data={**mongos_cluster.remote_app_data, "oauth-issuer": issuer}
+        mongos_cluster,
+        remote_app_data={
+            **mongos_cluster.remote_app_data,
+            "oauth-issuer": issuer,
+            "oauth-client-id": "client-id",
+        },
     )
     state_in = mongos_state(mongodb_container, leader=leader, relations={cluster})
     with mongos_oauth_restart(state_in, mongos_ctx.on.relation_changed(cluster)) as context:
@@ -365,13 +398,22 @@ def test_mongos_rolling_restart_writes_issuer(
 ):
     initial_cluster = replace(
         mongos_cluster,
-        remote_app_data={**mongos_cluster.remote_app_data, "oauth-issuer": initial_issuer},
+        remote_app_data={
+            **mongos_cluster.remote_app_data,
+            "oauth-issuer": initial_issuer,
+            "oauth-client-id": "client-id",
+        },
     )
     initial_state = mongos_state(mongodb_container, leader=leader, relations={initial_cluster})
     with mongos_ctx(mongos_ctx.on.collect_unit_status(), initial_state) as scenario:
         current = safe_dump(scenario.charm.operator.config_manager.build_config())
     cluster = replace(
-        mongos_cluster, remote_app_data={**mongos_cluster.remote_app_data, "oauth-issuer": issuer}
+        mongos_cluster,
+        remote_app_data={
+            **mongos_cluster.remote_app_data,
+            "oauth-issuer": issuer,
+            "oauth-client-id": "client-id",
+        },
     )
     state_in = mongos_state(mongodb_container, leader=leader, relations={cluster})
     with mongos_oauth_restart(state_in, mongos_ctx.on.collect_unit_status(), current) as context:
@@ -392,7 +434,11 @@ def test_mongos_rolling_restart_removes_oidc(
 ):
     initial_cluster = replace(
         mongos_cluster,
-        remote_app_data={**mongos_cluster.remote_app_data, "oauth-issuer": "https://first-issuer"},
+        remote_app_data={
+            **mongos_cluster.remote_app_data,
+            "oauth-issuer": "https://first-issuer",
+            "oauth-client-id": "client-id",
+        },
     )
     initial_state = mongos_state(mongodb_container, leader=leader, relations={initial_cluster})
     with mongos_ctx(mongos_ctx.on.collect_unit_status(), initial_state) as scenario:
@@ -459,7 +505,7 @@ def test_oauth_relation_does_not_block_supported_roles(
         mongo_state(
             mongodb_container,
             role=role,
-            peer_data={"oauth-issuer": "https://new-issuer"},
+            peer_data={"oauth-issuer": "https://new-issuer", "oauth-client-id": "client-id"},
             relations={oauth},
         ),
         secrets={secret},
@@ -469,6 +515,39 @@ def test_oauth_relation_does_not_block_supported_roles(
             OAuthStatuses.ACTIVE_IDLE.value
         ]
         assert scenario.charm.operator.oauth_manager.get_statuses("unit") == []
+
+
+@pytest.mark.parametrize("role", [MongoDBRoles.REPLICATION, MongoDBRoles.CONFIG_SERVER])
+@pytest.mark.parametrize(
+    "peer_data",
+    [
+        pytest.param({"oauth-issuer": "https://new-issuer"}, id="missing-client-id"),
+        pytest.param({"oauth-client-id": "client-id"}, id="missing-issuer"),
+    ],
+)
+def test_oauth_relation_waits_for_missing_half_of_provider_data(
+    mongodb_ctx, mongodb_container, registered_oauth, role, peer_data
+):
+    """Both the issuer and the client id are required before OAuth is active.
+
+    Only one of the two being stored (e.g. because the other half of a
+    configure_oauth() write is still pending or was deferred) must not be
+    reported as active.
+    """
+    oauth, secret = registered_oauth
+    state_in = replace(
+        mongo_state(
+            mongodb_container,
+            role=role,
+            peer_data=peer_data,
+            relations={oauth},
+        ),
+        secrets={secret},
+    )
+    with mongodb_ctx(mongodb_ctx.on.collect_unit_status(), state_in) as scenario:
+        assert scenario.charm.operator.oauth_manager.get_statuses("unit", recompute=True) == [
+            OAuthStatuses.WAITING_FOR_OAUTH_DATA.value
+        ]
 
 
 @pytest.mark.parametrize("role", [MongoDBRoles.REPLICATION, MongoDBRoles.CONFIG_SERVER])
@@ -512,7 +591,7 @@ def test_update_status_reports_provider_failure_without_restarting(
         mongo_state(
             mongodb_container,
             role=role,
-            peer_data={"oauth-issuer": "https://new-issuer"},
+            peer_data={"oauth-issuer": "https://new-issuer", "oauth-client-id": "client-id"},
             relations={oauth},
         ),
         secrets={secret},
@@ -520,7 +599,7 @@ def test_update_status_reports_provider_failure_without_restarting(
     with mongodb_ctx(mongodb_ctx.on.update_status(), state_in) as scenario:
         operator = scenario.charm.operator
         mocker.patch(
-            "single_kernel_mongo.managers.oauth.OAuthManager._fetch_issuer_discovery",
+            "single_kernel_mongo.managers.oauth.fetch_issuer_discovery",
             side_effect=failure,
             return_value=b"not json",
         )
@@ -546,7 +625,10 @@ def test_check_provider_returns_none_on_success(provider):
         "token_endpoint": provider.token_endpoint,
         "jwks_uri": provider.jwks_endpoint,
     }
-    with patch.object(OAuthManager, "_fetch_issuer_discovery", return_value=json.dumps(document)):
+    with patch(
+        "single_kernel_mongo.managers.oauth.fetch_issuer_discovery",
+        return_value=json.dumps(document),
+    ):
         assert OAuthManager._check_provider_connection(provider, None) is None
         manager = object.__new__(OAuthManager)
         assert manager._get_provider_connection_status(provider, None) is None
@@ -570,7 +652,7 @@ def test_check_provider_returns_none_on_success(provider):
     ],
 )
 def test_transport_failure_classification(provider, error, expected_error, expected_status):
-    with patch("single_kernel_mongo.managers.oauth.requests.get", side_effect=error):
+    with patch("single_kernel_mongo.utils.oauth_discovery.requests.get", side_effect=error):
         with pytest.raises(expected_error):
             OAuthManager._check_provider_connection(provider, None)
         manager = object.__new__(OAuthManager)

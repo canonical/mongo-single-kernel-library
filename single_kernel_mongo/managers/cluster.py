@@ -24,6 +24,7 @@ from single_kernel_mongo.config.statuses import (
     CharmStatuses,
     MongoDBStatuses,
     MongosStatuses,
+    OAuthStatuses,
 )
 from single_kernel_mongo.core.structured_config import MongoDBRoles
 from single_kernel_mongo.exceptions import (
@@ -35,6 +36,9 @@ from single_kernel_mongo.exceptions import (
     InvalidMongosTLSError,
     MissingMongosTLSError,
     NonDeferrableFailedHookChecksError,
+    OauthInvalidDiscoveryError,
+    OauthIssuerTLSError,
+    OauthIssuerUnreachableError,
     WaitingForACertError,
     WaitingForSecretsError,
     WorkloadServiceError,
@@ -46,6 +50,7 @@ from single_kernel_mongo.state.charm_state import CharmState
 from single_kernel_mongo.state.cluster_state import ClusterStateKeys
 from single_kernel_mongo.state.tls_state import SECRET_CA_LABEL
 from single_kernel_mongo.utils.mongo_connection import MongoConnection
+from single_kernel_mongo.utils.oauth_discovery import fetch_issuer_discovery
 from single_kernel_mongo.workload.mongos_workload import MongosWorkload
 
 if TYPE_CHECKING:
@@ -150,6 +155,8 @@ class ClusterProvider(Object):
         if oauth_issuer := self.state.app_peer_data.oauth_issuer:
             relation_data[ClusterStateKeys.OAUTH_ISSUER.value] = oauth_issuer
 
+        if client_id := self.state.app_peer_data.oauth_client_id:
+            relation_data[ClusterStateKeys.OAUTH_CLIENT_ID.value] = client_id
         if oauth_ca := self.state.app_peer_data.oauth_ca:
             relation_data[ClusterStateKeys.OAUTH_CA.value] = oauth_ca
 
@@ -219,7 +226,7 @@ class ClusterProvider(Object):
             )
 
     def update_oauth_issuer_to_mongos(self) -> None:
-        """Publish or remove the OAuth issuer on established mongos relations.
+        """Publish or remove the OAuth issuer and client ID on established mongos relations.
 
         Raises:
             DeferrableFailedHookChecksError: If the checks fail but can be retried later.
@@ -229,20 +236,19 @@ class ClusterProvider(Object):
             return
 
         self.assert_pass_hook_checks()
-
-        issuer = self.state.app_peer_data.oauth_issuer
+        oauth_data = {
+            ClusterStateKeys.OAUTH_ISSUER.value: self.state.app_peer_data.oauth_issuer,
+            ClusterStateKeys.OAUTH_CLIENT_ID.value: self.state.app_peer_data.oauth_client_id,
+        }
         for relation in self.state.cluster_relations:
             if not self.data_interface.fetch_relation_field(relation.id, "database"):
                 logger.info("Database Requested event has not run yet, skipping.")
                 continue
-            if issuer:
-                self.data_interface.update_relation_data(
-                    relation.id, {ClusterStateKeys.OAUTH_ISSUER.value: issuer}
-                )
-            else:
-                self.data_interface.delete_relation_data(
-                    relation.id, [ClusterStateKeys.OAUTH_ISSUER.value]
-                )
+            for key, value in oauth_data.items():
+                if value:
+                    self.data_interface.update_relation_data(relation.id, {key: value})
+                else:
+                    self.data_interface.delete_relation_data(relation.id, [key])
 
     def update_oauth_ca_to_mongos(self) -> None:
         """Publish or withdraw the peer CA bundle on established mongos relations.
@@ -817,3 +823,23 @@ class ClusterRequirer(Object):
             if status := self.get_tls_status(internal=internal):
                 statuses.append(status)
         return statuses
+
+    def oauth_statuses(self) -> list[StatusObject]:
+        """Return statuses for the OAuth issuer forwarded by the config server, if any."""
+        issuer = self.state.cluster.oauth_issuer
+        client_id = self.state.cluster.oauth_client_id
+        if not issuer and not client_id:
+            return []
+
+        if not issuer or not client_id:
+            return [OAuthStatuses.WAITING_FOR_OAUTH_DATA.value]
+
+        try:
+            fetch_issuer_discovery(issuer, self.state.cluster.oauth_ca)
+        except OauthIssuerTLSError:
+            return [OAuthStatuses.ISSUER_TLS_ERROR.value]
+        except OauthIssuerUnreachableError:
+            return [OAuthStatuses.ISSUER_UNREACHABLE.value]
+        except OauthInvalidDiscoveryError:
+            return [OAuthStatuses.INVALID_DISCOVERY.value]
+        return []

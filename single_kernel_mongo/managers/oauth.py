@@ -20,11 +20,8 @@ from __future__ import annotations
 
 import json
 from logging import getLogger
-from tempfile import NamedTemporaryFile
 from typing import TYPE_CHECKING, Literal, final
-from urllib.parse import urlsplit
 
-import requests
 from charmlibs.interfaces.certificate_transfer import CertificateTransferRequires
 from charmlibs.interfaces.oauth import ClientConfig, OauthProviderConfig, OAuthRequirer
 from data_platform_helpers.advanced_statuses.models import StatusObject
@@ -47,6 +44,7 @@ from single_kernel_mongo.exceptions import (
     OauthProviderDataMissingError,
 )
 from single_kernel_mongo.state.charm_state import CharmState
+from single_kernel_mongo.utils.oauth_discovery import fetch_issuer_discovery
 
 if TYPE_CHECKING:
     from single_kernel_mongo.managers.mongodb_operator import MongoDBOperator
@@ -106,12 +104,16 @@ class OAuthManager(Object, AbstractManagerStatus[CharmState]):
     def configure_oauth(self) -> None:
         """Store and propagate the OAuth issuer on the leader.
 
-        The leader stores the issuer in application peer databag.
+        The leader stores the validated issuer and client ID in the application peer databag.
 
         Config servers propagate the issuer to Mongos through the cluster relation.
         Replica sets request an asynchronous rolling restart if the configuration
         has changed.
         Followers will reconcile through peer relation events.
+
+        The CA is always obtained from the oauth-certificate-transfer relation rather
+        than trusted from app_peer_data, this way we remove the order dependency between
+        the two relations.
 
         Raises:
             DeferrableFailedHookChecksError: Preconditions are temporarily unmet
@@ -128,13 +130,24 @@ class OAuthManager(Object, AbstractManagerStatus[CharmState]):
         self._assert_pass_hook_checks()
 
         provider = self.oauth_requirer.get_provider_info()
-        ca = self.state.app_peer_data.oauth_ca
+        ca = self._live_oauth_ca_certificates()
         if provider is None or not self._is_valid_provider(provider, ca):
             return
 
         self.state.app_peer_data.oauth_issuer = provider.issuer_url
+        self.state.app_peer_data.oauth_client_id = provider.client_id
+        self.state.app_peer_data.oauth_ca = ca
+        self.dependent.cluster_manager.update_oauth_ca_to_mongos()
         self.dependent.cluster_manager.update_oauth_issuer_to_mongos()
         self.restart_replica_set_when_ready()
+
+    def _live_oauth_ca_certificates(self) -> str | None:
+        """Read the CA currently provided by the oauth-certificate-transfer relation, if any."""
+        relation = self.state.oauth_cert_relation
+        if relation is None or not relation.active:
+            return None
+        certificates = self.certificate_transfer.get_all_certificates(relation_id=relation.id)
+        return "\n".join(sorted(certificates)) if certificates else None
 
     def _is_valid_provider(self, provider: OauthProviderConfig | None, ca: str | None) -> bool:
         """Validate the issuer URL and discovery document against the relation data.
@@ -157,7 +170,7 @@ class OAuthManager(Object, AbstractManagerStatus[CharmState]):
     def remove_oauth(self) -> None:
         """Remove and propagate the OAuth issuer on the leader.
 
-        The leader clears the issuer from application peer databag.
+        The leader clears the issuer and the client ID from application peer databag.
         Config servers withdraw it from all Mongos through the cluster relation.
         Replica sets request an asynchronous rolling restart if the configuration
         has changed.
@@ -177,6 +190,7 @@ class OAuthManager(Object, AbstractManagerStatus[CharmState]):
             return
 
         self.state.app_peer_data.oauth_issuer = None
+        self.state.app_peer_data.oauth_client_id = None
         self.dependent.cluster_manager.update_oauth_issuer_to_mongos()
         self.restart_replica_set_when_ready()
 
@@ -226,7 +240,7 @@ class OAuthManager(Object, AbstractManagerStatus[CharmState]):
         This function assumes that the issuer was already validated by the leader.
         """
         try:
-            self._fetch_issuer_discovery(issuer, ca)
+            fetch_issuer_discovery(issuer, ca)
         except (OauthIssuerTLSError, OauthIssuerUnreachableError, OauthInvalidDiscoveryError) as e:
             logger.error("The replica set was not able to reach the issuer %s: %s", issuer, e)
             return False
@@ -266,6 +280,7 @@ class OAuthManager(Object, AbstractManagerStatus[CharmState]):
             return
 
         self.state.app_peer_data.oauth_issuer = provider.issuer_url
+        self.state.app_peer_data.oauth_client_id = provider.client_id
         self.state.app_peer_data.oauth_ca = oauth_ca
         self.dependent.cluster_manager.update_oauth_ca_to_mongos()
         self.dependent.cluster_manager.update_oauth_issuer_to_mongos()
@@ -373,14 +388,7 @@ class OAuthManager(Object, AbstractManagerStatus[CharmState]):
         if provider is None or not provider.issuer_url:
             raise OauthProviderDataMissingError("Waiting for OAuth provider information.")
 
-        try:
-            scheme = urlsplit(provider.issuer_url).scheme
-        except ValueError as err:
-            raise OauthInvalidDiscoveryError("Discovery URL is invalid.") from err
-        if scheme != "https":
-            raise OauthIssuerTLSError("The OAuth issuer must use HTTPS.")
-
-        payload = OAuthManager._fetch_issuer_discovery(provider.issuer_url, ca)
+        payload = fetch_issuer_discovery(provider.issuer_url, ca)
         try:
             document = json.loads(payload)
         except ValueError as err:
@@ -412,41 +420,6 @@ class OAuthManager(Object, AbstractManagerStatus[CharmState]):
         """Map provider check failures to a status. Return None on success."""
         state = self._get_provider_connection_state(provider, ca)
         return self._map_state_to_status(state) if state is not None else None
-
-    @staticmethod
-    def _fetch_issuer_discovery(issuer: str, ca: str | None) -> bytes:
-        """Fetch discovery metadata using a temporary CA bundle when supplied.
-
-        The temporary CA file is cleaned up on success and failure.
-
-        Raises:
-            OauthIssuerTLSError: Certificate verification failed.
-            OauthIssuerUnreachableError: A network failure or retryable HTTP error occurred.
-            OauthInvalidDiscoveryError: The URL or HTTP response is invalid.
-        """
-        discovery_url = f"{issuer.rstrip('/')}/.well-known/openid-configuration"
-        try:
-            if ca:
-                with NamedTemporaryFile(mode="w", encoding="utf-8") as bundle:
-                    bundle.write(ca)
-                    bundle.flush()
-                    response = requests.get(discovery_url, verify=bundle.name, timeout=5)
-            else:
-                response = requests.get(discovery_url, timeout=5)
-            response.raise_for_status()
-            return response.content
-        except requests.HTTPError as err:
-            if err.response is not None and 500 <= err.response.status_code < 600:
-                raise OauthIssuerUnreachableError(
-                    "OAuth issuer is temporarily unavailable."
-                ) from err
-            raise OauthInvalidDiscoveryError("Discovery request failed.") from err
-        except requests.exceptions.SSLError as err:
-            raise OauthIssuerTLSError("OAuth issuer certificate verification failed.") from err
-        except (requests.exceptions.InvalidURL, ValueError) as err:
-            raise OauthInvalidDiscoveryError("Discovery URL or response is invalid.") from err
-        except (requests.RequestException, OSError) as err:
-            raise OauthIssuerUnreachableError("OAuth issuer is unreachable.") from err
 
     @staticmethod
     def _is_valid_discovery(document: object, provider: OauthProviderConfig) -> bool:
@@ -501,14 +474,16 @@ class OAuthManager(Object, AbstractManagerStatus[CharmState]):
         if oauth_relation is None and cert_relation:
             return OAuthState.MISSING_OAUTH_RELATION
 
-        issuer = self.state.app_peer_data.oauth_issuer
-        if not issuer:
-            return OAuthState.WAITING_FOR_PROVIDER_DATA
-
         provider = self.oauth_requirer.get_provider_info()
         ca = self.state.app_peer_data.oauth_ca
         if state := self._get_provider_connection_state(provider, ca):
             return state
+
+        if (
+            not self.state.app_peer_data.oauth_issuer
+            or not self.state.app_peer_data.oauth_client_id
+        ):
+            return OAuthState.WAITING_FOR_PROVIDER_DATA
 
         return OAuthState.ACTIVE
 
