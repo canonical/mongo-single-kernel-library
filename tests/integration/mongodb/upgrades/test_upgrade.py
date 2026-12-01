@@ -3,6 +3,7 @@
 # See LICENSE file for licensing details.
 
 import logging
+from time import sleep
 
 import jubilant
 
@@ -16,11 +17,13 @@ from tests.integration.helpers.jubilant_common import (
     find_leader,
     get_unit_id,
 )
-from tests.integration.helpers.jubilant_upgrades import UPGRADE_INCOMPATIBLE_STATUS, refresh_charm
+from tests.integration.helpers.jubilant_upgrades import (
+    refresh_charm,
+    upgrade_incompatible,
+)
 from tests.integration.helpers.status_helpers import (
     are_agents_idle,
     are_apps_active_and_agents_idle,
-    unit_in_status,
 )
 from tests.integration.helpers.types import Substrate
 
@@ -51,7 +54,7 @@ def test_build_and_deploy(juju: jubilant.Juju, substrate: Substrate, base_app_na
     )
 
 
-def test_upgrade(
+def test_my_upgrade(
     juju: jubilant.Juju,
     substrate: Substrate,
     mongodb_charm: str,
@@ -78,21 +81,21 @@ def test_upgrade(
 
     logger.info("Refreshing the application")
     refresh_charm(juju, substrate, app_name, mongodb_charm, mongod_resource)
+
+    # Refresh can take some time before the upgrade-charm event is fired.
+    logger.info("Wait for the refresh to initiate")
+    sleep(90)
+
     juju.wait(
         lambda status: are_agents_idle(
             status,
             app_name,
-            idle_period=60,
+            idle_period=20,
         ),
-        timeout=TIMEOUT,
+        timeout=DEPLOYMENT_TIMEOUT,
     )
 
-    if unit_in_status(
-        juju.status(),
-        app_name,
-        refresh_order[0],
-        UPGRADE_INCOMPATIBLE_STATUS,
-    ):
+    if upgrade_incompatible(juju.status(), substrate, app_name, refresh_order[0]):
         logger.info("Upgrade is blocked due to incompatibility")
 
         logger.info(f"Continue refresh on unit {refresh_order[0]}")

@@ -3,6 +3,7 @@
 # See LICENSE file for licensing details.
 
 import logging
+from time import sleep
 
 import jubilant
 
@@ -74,16 +75,20 @@ def test_upgrade(
     logger.info("Refreshing the application")
     refresh_charm(juju, substrate, MONGOS_APP_NAME, mongos_charm, mongos_resource)
 
+    # Refresh can take some time before the upgrade-charm event is fired.
+    logger.info("Wait for the refresh to initiate")
+    sleep(90)
+
     juju.wait(
         lambda status: are_agents_idle(
             status,
             MONGOS_APP_NAME,
-            idle_period=60,
+            idle_period=20,
         ),
         timeout=TIMEOUT,
     )
 
-    if upgrade_incompatible(juju, substrate, MONGOS_APP_NAME, refresh_order[0]):
+    if upgrade_incompatible(juju.status(), substrate, MONGOS_APP_NAME, refresh_order[0]):
         logger.info("Upgrade is blocked due to incompatibility")
 
         logger.info(f"Continue refresh on unit {refresh_order[0]}")

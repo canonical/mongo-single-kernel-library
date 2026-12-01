@@ -12,6 +12,7 @@ from tenacity import RetryError, Retrying, stop_after_delay, wait_fixed
 from tests.integration.helpers.constants import (
     CHARMED_OPERATOR_USERNAME,
     DEPLOYMENT_TIMEOUT,
+    JAMMY_BASE,
     S3_APP_NAME,
     TIMEOUT,
 )
@@ -65,7 +66,7 @@ def test_deploy_mongodb_6(
         mongod_resource={},  # unused
         channel="6/edge",
         num_units=3,
-        base="ubuntu@22.04",
+        base=JAMMY_BASE,
     )
     # deploy the s3 integrator charm
     juju.deploy(S3_APP_NAME, channel="2/stable")

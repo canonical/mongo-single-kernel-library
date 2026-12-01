@@ -24,6 +24,7 @@ from single_kernel_mongo.config.statuses import (
     CharmStatuses,
     MongoDBStatuses,
     MongosStatuses,
+    OAuthStatuses,
 )
 from single_kernel_mongo.core.structured_config import MongoDBRoles
 from single_kernel_mongo.exceptions import (
@@ -35,6 +36,9 @@ from single_kernel_mongo.exceptions import (
     InvalidMongosTLSError,
     MissingMongosTLSError,
     NonDeferrableFailedHookChecksError,
+    OauthInvalidDiscoveryError,
+    OauthIssuerTLSError,
+    OauthIssuerUnreachableError,
     WaitingForACertError,
     WaitingForSecretsError,
     WorkloadServiceError,
@@ -46,6 +50,7 @@ from single_kernel_mongo.state.charm_state import CharmState
 from single_kernel_mongo.state.cluster_state import ClusterStateKeys
 from single_kernel_mongo.state.tls_state import SECRET_CA_LABEL
 from single_kernel_mongo.utils.mongo_connection import MongoConnection
+from single_kernel_mongo.utils.oauth_discovery import fetch_issuer_discovery
 from single_kernel_mongo.workload.mongos_workload import MongosWorkload
 
 if TYPE_CHECKING:
@@ -75,7 +80,12 @@ class ClusterProvider(Object):
         self.data_interface = self.state.cluster_provider_data_interface
 
     def assert_pass_hook_checks(self, initial_event: bool = False) -> None:
-        """Runs the pre hook checks, raises if it fails."""
+        """Runs the pre hook checks, raises if it fails.
+
+        Raises:
+            DeferrableFailedHookChecksError: If the checks fail but can be retried later.
+            NonDeferrableFailedHookChecksError: If the checks fail and cannot be retried later.
+        """
         if not self.state.db_initialised:
             raise DeferrableFailedHookChecksError("DB is not initialised")
 
@@ -142,6 +152,14 @@ class ClusterProvider(Object):
         if ldap_user_to_dn_mapping := self.state.ldap.ldap_user_to_dn_mapping:
             relation_data[ClusterStateKeys.LDAP_USER_TO_DN_MAPPING.value] = ldap_user_to_dn_mapping
 
+        if oauth_issuer := self.state.app_peer_data.oauth_issuer:
+            relation_data[ClusterStateKeys.OAUTH_ISSUER.value] = oauth_issuer
+
+        if client_id := self.state.app_peer_data.oauth_client_id:
+            relation_data[ClusterStateKeys.OAUTH_CLIENT_ID.value] = client_id
+        if oauth_ca := self.state.app_peer_data.oauth_ca:
+            relation_data[ClusterStateKeys.OAUTH_CA.value] = oauth_ca
+
         if cluster_id := self.state.get_cluster_id():
             relation_data[ClusterStateKeys.CLUSTER_ID.value] = cluster_id
 
@@ -206,6 +224,57 @@ class ClusterProvider(Object):
                     ClusterStateKeys.CONFIG_SERVER_DB.value: config_server_db,
                 },
             )
+
+    def update_oauth_issuer_to_mongos(self) -> None:
+        """Publish or remove the OAuth issuer and client ID on established mongos relations.
+
+        Raises:
+            DeferrableFailedHookChecksError: If the checks fail but can be retried later.
+            NonDeferrableFailedHookChecksError: If the checks fail and cannot be retried later.
+        """
+        if not self.state.is_role(MongoDBRoles.CONFIG_SERVER):
+            return
+
+        self.assert_pass_hook_checks()
+        oauth_data = {
+            ClusterStateKeys.OAUTH_ISSUER.value: self.state.app_peer_data.oauth_issuer,
+            ClusterStateKeys.OAUTH_CLIENT_ID.value: self.state.app_peer_data.oauth_client_id,
+        }
+        for relation in self.state.cluster_relations:
+            if not self.data_interface.fetch_relation_field(relation.id, "database"):
+                logger.info("Database Requested event has not run yet, skipping.")
+                continue
+            for key, value in oauth_data.items():
+                if value:
+                    self.data_interface.update_relation_data(relation.id, {key: value})
+                else:
+                    self.data_interface.delete_relation_data(relation.id, [key])
+
+    def update_oauth_ca_to_mongos(self) -> None:
+        """Publish or withdraw the peer CA bundle on established mongos relations.
+
+        Raises:
+            DeferrableFailedHookChecksError: If the checks fail but can be retried later.
+            NonDeferrableFailedHookChecksError: If the checks fail and cannot be retried later.
+        """
+        if not self.state.is_role(MongoDBRoles.CONFIG_SERVER):
+            return
+
+        self.assert_pass_hook_checks()
+
+        oauth_ca = self.state.app_peer_data.oauth_ca
+        for relation in self.state.cluster_relations:
+            if not self.data_interface.fetch_relation_field(relation.id, "database"):
+                logger.info("Database Requested event has not run yet, skipping.")
+                continue
+            if oauth_ca:
+                self.data_interface.update_relation_data(
+                    relation.id, {ClusterStateKeys.OAUTH_CA.value: oauth_ca}
+                )
+            else:
+                self.data_interface.delete_relation_data(
+                    relation.id, [ClusterStateKeys.OAUTH_CA.value]
+                )
 
     def update_ldap_hash_to_mongos(self, hashed_data: str) -> None:
         """Sends the hash to mongos to confirm we are integrated with the same units."""
@@ -470,6 +539,7 @@ class ClusterRequirer(Object):
 
         Raises:
             RollingOpsNoRelationError: If an async lock is requested too early.
+            WorkloadServiceError: if the operations on the workload fail.
         """
         self.assert_pass_hook_checks()
 
@@ -489,6 +559,8 @@ class ClusterRequirer(Object):
             self.workload.paths.config_server_ext_ca_file.write_text(external_tls_ca)
         else:  # if we don't have a cert, we'll remove it
             self.workload.paths.config_server_ext_ca_file.unlink(missing_ok=True)
+
+        self.update_oauth_ca()
 
         self.dependent.rollingops_manager.request_async_lock(
             callback_id=RollingOpsCallbackId.RESTART_CHARM_SERVICES, kwargs={"force": force}
@@ -553,6 +625,17 @@ class ClusterRequirer(Object):
             self.dependent.remove_connection_info()
         else:
             self.state.db_initialised = False
+
+    def update_oauth_ca(self) -> None:
+        """Updates the OAuth CA in the workload.
+
+        Raises:
+            WorkloadServiceError: if the operations on the workload fail.
+        """
+        if oauth_ca := self.state.cluster.oauth_ca:
+            self.workload.write(self.workload.paths.oauth_ca_file, oauth_ca)
+        elif self.workload.exists(self.workload.paths.oauth_ca_file):
+            self.workload.delete(self.workload.paths.oauth_ca_file)
 
     def cleanup_cluster_id(self) -> None:
         """On relation-broken event, the cluster ID is removed."""
@@ -740,3 +823,23 @@ class ClusterRequirer(Object):
             if status := self.get_tls_status(internal=internal):
                 statuses.append(status)
         return statuses
+
+    def oauth_statuses(self) -> list[StatusObject]:
+        """Return statuses for the OAuth issuer forwarded by the config server, if any."""
+        issuer = self.state.cluster.oauth_issuer
+        client_id = self.state.cluster.oauth_client_id
+        if not issuer and not client_id:
+            return []
+
+        if not issuer or not client_id:
+            return [OAuthStatuses.WAITING_FOR_OAUTH_DATA.value]
+
+        try:
+            fetch_issuer_discovery(issuer, self.state.cluster.oauth_ca)
+        except OauthIssuerTLSError:
+            return [OAuthStatuses.ISSUER_TLS_ERROR.value]
+        except OauthIssuerUnreachableError:
+            return [OAuthStatuses.ISSUER_UNREACHABLE.value]
+        except OauthInvalidDiscoveryError:
+            return [OAuthStatuses.INVALID_DISCOVERY.value]
+        return []

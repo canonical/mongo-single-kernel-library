@@ -22,6 +22,9 @@ class AppPeerDataKeys(str, Enum):
     # MongoDB
     MANAGED_USERS_KEY = "managed-users-key"
     DB_INITIALISED = "db_initialised"
+    OAUTH_ISSUER = "oauth-issuer"
+    OAUTH_CLIENT_ID = "oauth-client-id"
+    OAUTH_CA = "oauth-ca"
     KEYFILE = "keyfile"
     EXTERNAL_CONNECTIVITY = "external-connectivity"
     MONGOS_HOSTS = "mongos_hosts"
@@ -93,6 +96,35 @@ class AppPeerReplicaSet(AbstractRelationState[DataPeerData]):
     def is_role(self, role_name: str) -> bool:
         """Checks if the application is running in the provided role."""
         return self.role == role_name
+
+    @property
+    def oauth_issuer(self) -> str | None:
+        """The OAuth issuer shared with all replica-set units."""
+        return self.relation_data.get(AppPeerDataKeys.OAUTH_ISSUER.value) or None
+
+    @oauth_issuer.setter
+    def oauth_issuer(self, value: str | None) -> None:
+        self.update({AppPeerDataKeys.OAUTH_ISSUER.value: value or ""})
+
+    @property
+    def oauth_client_id(self) -> str | None:
+        """The OAuth client ID shared with all replica-set units."""
+        return self.relation_data.get(AppPeerDataKeys.OAUTH_CLIENT_ID.value) or None
+
+    @oauth_client_id.setter
+    def oauth_client_id(self, value: str | None) -> None:
+        self.update({AppPeerDataKeys.OAUTH_CLIENT_ID.value: value or ""})
+
+    @property
+    def oauth_ca(self) -> str | None:
+        """The OAuth CA bundle shared through the application peer secret."""
+        if not self.relation:
+            return None
+        return self.data_interface.get_secret(self.relation.id, AppPeerDataKeys.OAUTH_CA.value)
+
+    @oauth_ca.setter
+    def oauth_ca(self, value: str | None) -> None:
+        self.update({AppPeerDataKeys.OAUTH_CA.value: value})
 
     @property
     def db_initialised(self) -> bool:
