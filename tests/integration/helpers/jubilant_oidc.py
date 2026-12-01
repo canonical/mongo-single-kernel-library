@@ -302,8 +302,8 @@ def create_authentik_user_and_group(
 
 
 # TODO: remove when https://github.com/canonical/authentik-server-operator/issues/138 is fixed
-# This is workaround for a bug in the Authentik operator that prevents the MongoDB OIDC provider from
-# using the default signing key.
+# This is workaround for a bug in the Authentik operator that prevents the MongoDB OIDC provider
+# from using the default signing key.
 def configure_authentik_signing_key(
     juju: jubilant.Juju, juju_k8s_model: jubilant.Juju, app_name: str
 ) -> None:
