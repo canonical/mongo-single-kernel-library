@@ -138,6 +138,15 @@ class DatabaseRequestedHasNotRunYetError(Exception):
     """Raised when the database event has not run yet."""
 
 
+class RoleNameConflictError(Exception):
+    """Raised when a GROUP entity's requested role name is reserved or already claimed.
+
+    Unlike `DatabaseRequestedHasNotRunYetError`, this isn't transient: it won't resolve by
+    retrying, only by the client picking a different name or the conflicting relation going
+    away.
+    """
+
+
 class ShardAuthError(Exception):
     """Raised when a shard doesn't have the same auth as the config server."""
 

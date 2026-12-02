@@ -97,6 +97,7 @@ from single_kernel_mongo.exceptions import (
     LdapAndOauthConflictError,
     NonDeferrableFailedHookChecksError,
     NotDrainedError,
+    RoleNameConflictError,
     SetPasswordError,
     ShardAuthError,
     ShardingMigrationError,
@@ -1684,6 +1685,10 @@ class MongoDBOperator(OperatorProtocol, Object):
             logger.info(
                 "Database requested has not run yet. Users and DBs will be reconciled later."
             )
+        except RoleNameConflictError as e:
+            # Not transient: the primary event-driven path already blocks the offending
+            # relation for this; here we just avoid crashing this (secondary) reconciliation.
+            logger.error("Entity name conflict for a client/cluster relation: %s", e)
         self.state.app_peer_data.db_initialised = True
 
     @property

@@ -249,6 +249,20 @@ class CharmStatuses(Enum):
         action="Run `juju trust --scope=cluster <application-name>`.",
         running="async",
     )
+    UNSUPPORTED_ENTITY_TYPE = StatusObject(
+        status="blocked",
+        message="Requested entity-type USER is not supported, only GROUP is.",
+        short_message="Unsupported entity-type.",
+        check="Relation validation.",
+        action="Remove the relation, or request entity-type=GROUP (or no entity-type) instead.",
+    )
+    ENTITY_NAME_UNAVAILABLE = StatusObject(
+        status="blocked",
+        message="Requested GROUP entity name is reserved or already in use by another relation.",
+        short_message="Entity name unavailable.",
+        check="Relation validation.",
+        action="Remove the relation, or request a different (unused, non-reserved) entity name.",
+    )
 
 
 class TLSStatuses(Enum):

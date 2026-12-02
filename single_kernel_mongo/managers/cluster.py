@@ -35,6 +35,7 @@ from single_kernel_mongo.exceptions import (
     InvalidMongosTLSError,
     MissingMongosTLSError,
     NonDeferrableFailedHookChecksError,
+    RoleNameConflictError,
     WaitingForACertError,
     WaitingForSecretsError,
     WorkloadServiceError,
@@ -126,6 +127,16 @@ class ClusterProvider(Object):
             raise DeferrableError(
                 "Failed to add user for mongos."
             ) from DatabaseRequestedHasNotRunYetError
+        except RoleNameConflictError as e:
+            # Unlike the above, this isn't transient: retrying won't help, so we block
+            # instead of deferring.
+            logger.error("Entity name conflict for %s: %s", relation, e)
+            self.state.statuses.add(
+                CharmStatuses.ENTITY_NAME_UNAVAILABLE.value,
+                scope="unit",
+                component=self.dependent.name,
+            )
+            return
 
         relation_data = {
             ClusterStateKeys.KEYFILE.value: self.state.get_keyfile(),
@@ -657,6 +668,10 @@ class ClusterRequirer(Object):
                 self.dependent.mongo_manager.reconcile_mongo_users_and_dbs(relation)
         except (PyMongoError, FailedToGetHostsError, DatabaseRequestedHasNotRunYetError):
             raise DeferrableError("Failed to add users on mongos-k8s router.")
+        except RoleNameConflictError as e:
+            # Not transient: the primary `DatabaseEventsHandler` path already blocks the
+            # relation for this; here we just avoid crashing this (secondary) reconciliation.
+            logger.error("Entity name conflict for a client relation: %s", e)
 
     def remove_users_for_k8s_routers(self, relation: Relation) -> None:
         """Handles the removal of all client mongos-k8s users and the mongos-k8s admin user.

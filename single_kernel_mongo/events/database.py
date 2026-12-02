@@ -16,10 +16,12 @@ from pymongo.errors import PyMongoError
 
 from single_kernel_mongo.config.literals import Substrates
 from single_kernel_mongo.config.relations import RelationNames
+from single_kernel_mongo.config.statuses import CharmStatuses
 from single_kernel_mongo.core.structured_config import MongoDBRoles
 from single_kernel_mongo.exceptions import (
     DatabaseRequestedHasNotRunYetError,
     FailedToGetHostsError,
+    RoleNameConflictError,
     UpgradeInProgressError,
 )
 from single_kernel_mongo.lib.charms.data_platform_libs.v0.data_interfaces import DatabaseProvides
@@ -56,6 +58,9 @@ class DatabaseEventsHandler(Object):
         )
         self.framework.observe(
             self.database_provides.on.database_requested, self._on_relation_event
+        )
+        self.framework.observe(
+            self.database_provides.on.database_entity_requested, self._on_relation_event
         )
 
     def _on_relation_event(self, event: RelationEvent):
@@ -119,6 +124,16 @@ class DatabaseEventsHandler(Object):
             logger.error("Deferring _on_relation_event since: error=%r", e)
             event.defer()
             return
+        except RoleNameConflictError as e:
+            # Unlike the above, this isn't transient: retrying won't help, so we block
+            # instead of deferring.
+            logger.error("Entity name conflict for %s: %s", event.relation, e)
+            self.dependent.state.statuses.add(
+                CharmStatuses.ENTITY_NAME_UNAVAILABLE.value,
+                scope="unit",
+                component=self.dependent.name,
+            )
+            return
 
     # Checks:
     def pass_hook_checks(self, event: RelationEvent) -> bool:
@@ -128,6 +143,16 @@ class DatabaseEventsHandler(Object):
             status := self.dependent.get_relation_feasible_status(self.relation_name)
         ):
             self.dependent.state.statuses.add(status, scope="unit", component=self.dependent.name)
+            return False
+
+        # We do not support explicit USER entity requests, only GROUP (roles) and the
+        # default/plain user-creation flow (no entity-type at all).
+        if self.manager.is_user_entity_requested(event.relation):
+            self.dependent.state.statuses.add(
+                CharmStatuses.UNSUPPORTED_ENTITY_TYPE.value,
+                scope="unit",
+                component=self.dependent.name,
+            )
             return False
 
         # We shouldn't try to create or update users if the database is not
