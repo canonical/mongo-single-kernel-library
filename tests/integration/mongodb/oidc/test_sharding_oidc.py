@@ -15,9 +15,9 @@ from tests.integration.helpers.constants import (
     BASE,
     CLUSTER_COMPONENTS,
     CONFIG_SERVER_APP_NAME,
+    DATA_INTEGRATOR_APP_NAME,
     DEPLOYMENT_TIMEOUT,
     MONGOS_APP_NAME,
-    MONGOS_CLIENT_APPLICATION,
 )
 from tests.integration.helpers.jubilant_common import (
     deploy_charm,
@@ -60,7 +60,6 @@ def test_build_and_deploy(
     mongod_resource: dict[str, str],
     mongos_charm: str,
     mongos_resource: dict[str, str],
-    mongos_client_application_path: str,
 ) -> None:
     """Deploy the config server and two shards, then create the OIDC role through Mongos."""
     deploy_cluster_components(
@@ -79,13 +78,20 @@ def test_build_and_deploy(
         mongod_resource=mongos_resource,
         num_units=1,
     )
-    juju.deploy(mongos_client_application_path, app=MONGOS_CLIENT_APPLICATION, base=BASE)
-    juju.integrate(MONGOS_CLIENT_APPLICATION, MONGOS_APP_NAME)
+    # data-integrator requests external_node_connectivity=True required so tests
+    # can connect to mongos with a local pymongo client.
+    juju.deploy(
+        DATA_INTEGRATOR_APP_NAME,
+        channel="latest/stable",
+        base=BASE,
+        config={"database-name": "test-database"},
+    )
+    juju.integrate(DATA_INTEGRATOR_APP_NAME, MONGOS_APP_NAME)
     juju.integrate(f"{MONGOS_APP_NAME}:cluster", f"{CONFIG_SERVER_APP_NAME}:cluster")
 
     juju.wait(
         lambda status: are_apps_active_and_agents_idle(
-            status, *CLUSTER_COMPONENTS, MONGOS_APP_NAME, idle_period=30
+            status, *CLUSTER_COMPONENTS, MONGOS_APP_NAME, DATA_INTEGRATOR_APP_NAME, idle_period=30
         ),
         timeout=DEPLOYMENT_TIMEOUT,
         delay=5,
@@ -168,7 +174,7 @@ def test_oidc_user_can_write_and_read(
     document = {"_id": uuid4().hex, "number": 1}
 
     with generate_mongodb_oidc_client(
-        juju, substrate, MONGOS_APP_NAME, token, mongos=True
+        juju, substrate, MONGOS_APP_NAME, token, mongos=True, external=True
     ) as client:
         authenticated = client.admin.command("connectionStatus")
         assert authenticated["authInfo"]["authenticatedUsers"]
@@ -207,7 +213,7 @@ def test_remove_oauth_blocks_and_prevents_writes(
         assert_not_oidc_identity_provider(juju, substrate, unit, container="mongos")
 
     with generate_mongodb_oidc_client(
-        juju, substrate, MONGOS_APP_NAME, token, mongos=True
+        juju, substrate, MONGOS_APP_NAME, token, mongos=True, external=True
     ) as client:
         with pytest.raises(OperationFailure):
             client.app.reports.insert_one({"_id": uuid4().hex, "number": 2})
@@ -234,7 +240,7 @@ def test_restore_oauth_then_remove_certificates_prevents_writes(
         juju, juju_k8s_model, substrate, config_server, ca_app_name=MONGOS_APP_NAME
     )
     with generate_mongodb_oidc_client(
-        juju, substrate, MONGOS_APP_NAME, token, mongos=True
+        juju, substrate, MONGOS_APP_NAME, token, mongos=True, external=True
     ) as client:
         assert client.app.reports.insert_one({"_id": uuid4().hex, "number": 3}).acknowledged
 
@@ -263,7 +269,7 @@ def test_restore_oauth_then_remove_certificates_prevents_writes(
         assert_not_oidc_ca_reference_in_config(juju, substrate, unit, container="mongos")
 
     with generate_mongodb_oidc_client(
-        juju, substrate, MONGOS_APP_NAME, token, mongos=True
+        juju, substrate, MONGOS_APP_NAME, token, mongos=True, external=True
     ) as client:
         with pytest.raises(OperationFailure):
             client.app.reports.insert_one({"_id": uuid4().hex, "number": 4})
