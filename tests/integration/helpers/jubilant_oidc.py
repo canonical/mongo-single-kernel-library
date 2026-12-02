@@ -8,7 +8,7 @@ import json
 from collections.abc import Iterator
 from contextlib import contextmanager
 from tempfile import NamedTemporaryFile
-from urllib.parse import quote, urljoin
+from urllib.parse import urljoin
 
 import jubilant
 import requests
@@ -21,7 +21,6 @@ from tests.integration.helpers.constants import (
     DEPLOYMENT_TIMEOUT,
     JAMMY_BASE,
     MONGOD_PORT,
-    MONGOS_PORT,
     TLS_CERTIFICATES_APP_NAME,
     TLS_CERTIFICATES_BASE,
     TLS_CERTIFICATES_CHANNEL,
@@ -39,6 +38,7 @@ from tests.integration.helpers.jubilant_common import (
     unit_has_file,
     unit_uri,
 )
+from tests.integration.helpers.jubilant_mongos import generate_mongos_uri
 from tests.integration.helpers.status_helpers import are_apps_active_and_agents_idle
 from tests.integration.helpers.types import Substrate
 
@@ -198,16 +198,24 @@ def generate_mongodb_oidc_client(
     access_token: str,
     database: str = "app",
     mongos: bool = False,
+    external: bool = False,
 ) -> MongoClient:
-    """Connect directly to the replica-set primary or a router using an OIDC token."""
+    """Connect directly to the replica-set primary or a router using an OIDC token.
+
+    On lxd, mongos only binds to a unix socket (no TCP listener) unless external connectivity
+    is enabled. mongod always binds TCP, regardless of substrate.
+    """
     if mongos:
         unit_info = next(iter(juju.status().get_units(app_name).values()))
+        base_uri = generate_mongos_uri(
+            juju, substrate, app_name, auth=False, external=external, mongos_unit_status=unit_info
+        )
     else:
         _, unit_info = replica_set_primary(juju, substrate, app_name)
-    address = get_ip_from_unit(substrate, unit_info)
-    port = MONGOS_PORT if mongos else MONGOD_PORT
+        base_uri = f"mongodb://{get_ip_from_unit(substrate, unit_info)}:{MONGOD_PORT}"
+
     return MongoClient(
-        f"mongodb://{address}:{port}/{quote(database, safe='')}",
+        f"{base_uri}/{database}",
         authSource="$external",
         authMechanism="MONGODB-OIDC",
         authMechanismProperties={"OIDC_CALLBACK": OIDCTokenCallback(access_token)},
