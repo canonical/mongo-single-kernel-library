@@ -60,13 +60,14 @@ jobs:
           - tests/integration/applications/continuous_write_charm
           - tests/integration/applications/mongos_client_charm
     name: Build charm | ${{ matrix.path }}
-    uses: canonical/data-platform-workflows/.github/workflows/build_charm.yaml@v50.2.1
+    uses: canonical/data-platform-workflows/.github/workflows/build_charm.yaml@v56.0.0
     with:
       path-to-charm-directory: ${{ matrix.path }}
       artifact-prefix: packed-charm
       cache: true
     permissions:
       contents: read
+    cache-mode: none
 
   collect-release-tests:
     name: Collect release test spread jobs
@@ -149,6 +150,7 @@ jobs:
       jobs: ${{ steps.collect-jobs.outputs.jobs }}
     permissions:
       contents: read
+    cache-mode: none
 
   release-test:
     strategy:
@@ -274,3 +276,4 @@ jobs:
         run: df --human-readable
     permissions:
       contents: read
+    cache-mode: none
