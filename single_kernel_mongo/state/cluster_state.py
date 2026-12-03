@@ -35,6 +35,7 @@ class ClusterStateKeys(str, Enum):
     CLUSTER_ID = "cluster-id"
     ENTITY_TYPE = "entity-type"
     EXTRA_GROUP_ROLES = "extra-group-roles"
+    ENTITY_PERMISSIONS = "entity-permissions"
     REQUESTED_ENTITY_SECRET = "requested-entity-secret"
     ENTITY_NAME = "entity-name"
 
@@ -109,6 +110,15 @@ class ClusterState(AbstractRelationState[Data]):
     def extra_group_roles(self, value: set[str]):
         roles_str = ",".join(value)
         self.update({ClusterStateKeys.EXTRA_GROUP_ROLES.value: roles_str})
+
+    @property
+    def entity_permissions(self) -> str | None:
+        """Return the raw (JSON) entity-permissions value in the databag, if any."""
+        return self.relation_data.get(ClusterStateKeys.ENTITY_PERMISSIONS.value, None)
+
+    @entity_permissions.setter
+    def entity_permissions(self, value: str):
+        self.update({ClusterStateKeys.ENTITY_PERMISSIONS.value: value})
 
     @property
     def requested_entity_secret(self) -> str | None:

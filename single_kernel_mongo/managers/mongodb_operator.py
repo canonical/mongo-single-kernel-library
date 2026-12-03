@@ -91,6 +91,7 @@ from single_kernel_mongo.exceptions import (
     EarlyRemovalOfConfigServerError,
     FailedToElectNewPrimaryError,
     InvalidConfigRoleError,
+    InvalidEntityPermissionsError,
     InvalidLdapQueryTemplateError,
     InvalidLdapUserToDnMappingError,
     InvalidPasswordError,
@@ -1689,6 +1690,10 @@ class MongoDBOperator(OperatorProtocol, Object):
             # Not transient: the primary event-driven path already blocks the offending
             # relation for this; here we just avoid crashing this (secondary) reconciliation.
             logger.error("Entity name conflict for a client/cluster relation: %s", e)
+        except InvalidEntityPermissionsError as e:
+            # Not transient: the primary event-driven path already blocks the offending
+            # relation for this; here we just avoid crashing this (secondary) reconciliation.
+            logger.error("Invalid entity-permissions for a client/cluster relation: %s", e)
         self.state.app_peer_data.db_initialised = True
 
     @property

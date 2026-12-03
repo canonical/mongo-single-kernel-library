@@ -21,6 +21,7 @@ from single_kernel_mongo.core.structured_config import MongoDBRoles
 from single_kernel_mongo.exceptions import (
     DatabaseRequestedHasNotRunYetError,
     FailedToGetHostsError,
+    InvalidEntityPermissionsError,
     RoleNameConflictError,
     UpgradeInProgressError,
 )
@@ -61,6 +62,10 @@ class DatabaseEventsHandler(Object):
         )
         self.framework.observe(
             self.database_provides.on.database_entity_requested, self._on_relation_event
+        )
+        self.framework.observe(
+            self.database_provides.on.database_entity_permissions_changed,
+            self._on_relation_event,
         )
 
     def _on_relation_event(self, event: RelationEvent):
@@ -130,6 +135,15 @@ class DatabaseEventsHandler(Object):
             logger.error("Entity name conflict for %s: %s", event.relation, e)
             self.dependent.state.statuses.add(
                 CharmStatuses.ENTITY_NAME_UNAVAILABLE.value,
+                scope="unit",
+                component=self.dependent.name,
+            )
+            return
+        except InvalidEntityPermissionsError as e:
+            # Also not transient: the client needs to fix its entity-permissions value.
+            logger.error("Invalid entity-permissions for %s: %s", event.relation, e)
+            self.dependent.state.statuses.add(
+                CharmStatuses.INVALID_ENTITY_PERMISSIONS.value,
                 scope="unit",
                 component=self.dependent.name,
             )

@@ -263,6 +263,13 @@ class CharmStatuses(Enum):
         check="Relation validation.",
         action="Remove the relation, or request a different (unused, non-reserved) entity name.",
     )
+    INVALID_ENTITY_PERMISSIONS = StatusObject(
+        status="blocked",
+        message="Requested entity-permissions could not be parsed or applied.",
+        short_message="Invalid entity-permissions.",
+        check="Relation validation.",
+        action="Fix the entity-permissions value (see unit logs for details) and re-run.",
+    )
 
 
 class TLSStatuses(Enum):

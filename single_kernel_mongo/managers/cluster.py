@@ -32,6 +32,7 @@ from single_kernel_mongo.exceptions import (
     DeferrableFailedHookChecksError,
     FailedToGetHostsError,
     IncompatibleMongosTLSError,
+    InvalidEntityPermissionsError,
     InvalidMongosTLSError,
     MissingMongosTLSError,
     NonDeferrableFailedHookChecksError,
@@ -133,6 +134,15 @@ class ClusterProvider(Object):
             logger.error("Entity name conflict for %s: %s", relation, e)
             self.state.statuses.add(
                 CharmStatuses.ENTITY_NAME_UNAVAILABLE.value,
+                scope="unit",
+                component=self.dependent.name,
+            )
+            return
+        except InvalidEntityPermissionsError as e:
+            # Also not transient: the client needs to fix its entity-permissions value.
+            logger.error("Invalid entity-permissions for %s: %s", relation, e)
+            self.state.statuses.add(
+                CharmStatuses.INVALID_ENTITY_PERMISSIONS.value,
                 scope="unit",
                 component=self.dependent.name,
             )
@@ -672,6 +682,10 @@ class ClusterRequirer(Object):
             # Not transient: the primary `DatabaseEventsHandler` path already blocks the
             # relation for this; here we just avoid crashing this (secondary) reconciliation.
             logger.error("Entity name conflict for a client relation: %s", e)
+        except InvalidEntityPermissionsError as e:
+            # Not transient: the primary `DatabaseEventsHandler` path already blocks the
+            # relation for this; here we just avoid crashing this (secondary) reconciliation.
+            logger.error("Invalid entity-permissions for a client relation: %s", e)
 
     def remove_users_for_k8s_routers(self, relation: Relation) -> None:
         """Handles the removal of all client mongos-k8s users and the mongos-k8s admin user.

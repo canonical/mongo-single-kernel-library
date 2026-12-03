@@ -58,6 +58,7 @@ from single_kernel_mongo.exceptions import (
     WorkloadServiceError,
 )
 from single_kernel_mongo.lib.charms.data_platform_libs.v0.data_interfaces import (
+    ENTITY_GROUP,
     DatabaseProviderData,
 )
 from single_kernel_mongo.managers.cluster import ClusterRequirer
@@ -594,15 +595,24 @@ class MongosOperator(OperatorProtocol, Object):
         """Actually shares the configuration according to the substrate."""
         match self.substrate:
             case Substrates.VM:
-                # We can't build the config if those are missing so we get it beforehand.
-                username, password = self.state.get_user_credentials()
-                if not username or not password:
-                    return
                 # We'll always have only one client relation as VM because
                 # we're a subordinate charm, so this loop will run at most once.
                 # For consistency however it's easier to "just" loop on the
                 # `client_relations` method.
                 for relation in self.state.client_relations:
+                    if self.mongo_manager.is_group_entity_requested(relation):
+                        # The role was actually created by the config-server, forwarded
+                        # through the cluster relation; share its name back to the client.
+                        if entity_name := self.state.cluster.entity_name:
+                            self.mongo_manager.update_app_relation_data_for_entity(
+                                relation, entity_name, self.state.mongos_config
+                            )
+                        continue
+
+                    # We can't build the config if those are missing.
+                    username, password = self.state.get_user_credentials()
+                    if not username or not password:
+                        continue
                     self.mongo_manager.update_app_relation_data_for_config(
                         relation, self.state.mongos_config
                     )
@@ -615,6 +625,16 @@ class MongosOperator(OperatorProtocol, Object):
         data_interface = DatabaseProviderData(self.model, relation.name)
         if not self.charm.unit.is_leader():
             return
+
+        # USER entities are not supported: reject them here too, since this relation never
+        # reaches `DatabaseEventsHandler.pass_hook_checks` (where the same check normally
+        # happens) - VM mongos handles its client relation through this method instead.
+        if self.mongo_manager.is_user_entity_requested(relation):
+            self.state.statuses.add(
+                CharmStatuses.UNSUPPORTED_ENTITY_TYPE.value, scope="unit", component=self.name
+            )
+            return
+
         new_database_name = data_interface.fetch_relation_field(relation.id, "database")
         new_extra_user_roles: set[str] = set(
             (
@@ -646,6 +666,54 @@ class MongosOperator(OperatorProtocol, Object):
 
         if external_connectivity:
             self.charm.unit.open_port("tcp", MongoPorts.MONGOS_PORT.value)
+
+        if self.mongo_manager.is_group_entity_requested(relation):
+            self._forward_group_entity_request(relation)
+
+    def _forward_group_entity_request(self, relation: Relation) -> None:
+        """Forwards a GROUP entity request to the config-server, over the cluster relation.
+
+        As a subordinate, mongos doesn't create the role itself: the config-server does, once
+        it sees the request on the cluster relation (see `ClusterProvider.share_secret_to_
+        mongos` / `MongoManager.add_role`).
+
+        The config-server has no access to the secret the actual client (e.g. data-integrator)
+        shared with us (it's granted to mongos only), so we resolve the entity name ourselves -
+        we do have access to it, as the direct recipient of that secret - and mint a new
+        secret, granted to the config-server, carrying just the resolved name onward.
+        """
+        if not self.state.mongos_cluster_relation:
+            return
+
+        data_interface = DatabaseProviderData(self.model, relation.name)
+        extra_group_roles = set(
+            (
+                data_interface.fetch_relation_field(relation.id, "extra-group-roles") or "default"
+            ).split(",")
+        )
+        self.state.cluster.entity_type = ENTITY_GROUP
+        self.state.cluster.extra_group_roles = extra_group_roles
+
+        if entity_permissions := data_interface.fetch_relation_field(
+            relation.id, "entity-permissions"
+        ):
+            self.state.cluster.entity_permissions = entity_permissions
+
+        if self.state.cluster.requested_entity_secret:
+            # Already forwarded. We don't support changing the requested entity afterwards.
+            return
+
+        entity_name = self.mongo_manager.get_requested_entity_name(relation)
+        if not entity_name:
+            logger.info(f"Requested entity name for {relation} is not available yet, skipping.")
+            return
+
+        secret = self.charm.app.add_secret(
+            {"entity-name": entity_name},
+            label=f"{self.model.uuid}-{relation.id}-forwarded-entity",
+        )
+        secret.grant(self.state.mongos_cluster_relation)
+        self.state.cluster.requested_entity_secret = secret.id
 
     # BEGIN: Helpers
     def update_k8s_external_services(self):

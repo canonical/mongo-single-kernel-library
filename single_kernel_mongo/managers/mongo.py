@@ -39,6 +39,7 @@ from single_kernel_mongo.exceptions import (
     DatabaseRequestedHasNotRunYetError,
     DeployedWithoutTrustError,
     FailedToElectNewPrimaryError,
+    InvalidEntityPermissionsError,
     MissingCredentialsError,
     RoleNameConflictError,
     SetPasswordError,
@@ -201,7 +202,7 @@ class MongoManager(Object, AbstractManagerStatus[CharmState]):
             logger.info(f"Creating the {user.username} user roles…")
             mongo.create_role(
                 role_name=user.mongodb_role,
-                privileges=user.privileges,
+                privileges=[user.privileges] if user.privileges else None,
             )
             logger.info(f"Creating the {user.username} user...")
             config = self.state.mongodb_config_for_user(
@@ -263,7 +264,16 @@ class MongoManager(Object, AbstractManagerStatus[CharmState]):
         match (relation_departing, relation_changed):
             case (False, False):
                 if self.is_group_entity_requested(relation):
-                    self.add_role(relation, self.get_group_entity_roles(relation))
+                    if str(relation.id) in self.state.app_peer_data.managed_roles:
+                        # The role already exists: this is `database_entity_permissions_
+                        # changed` (not the initial request), re-apply its new privileges.
+                        self.update_role(relation)
+                    else:
+                        self.add_role(
+                            relation,
+                            self.get_group_entity_roles(relation),
+                            self.get_group_entity_privileges(relation),
+                        )
                 else:
                     self.add_user(relation)
                     self.update_user(relation)
@@ -402,6 +412,76 @@ class MongoManager(Object, AbstractManagerStatus[CharmState]):
         )
         return config.supported_roles
 
+    def get_group_entity_privileges(self, relation: Relation) -> list[dict]:
+        """Computes the fine-grained privileges a GROUP entity's role should have.
+
+        Parses `entity-permissions` (a JSON array of `{"resource_name": ..., "resource_type":
+        ..., "privileges": [...]}` objects, shared generically by the client e.g. via
+        data-integrator's `entity-permissions` config) into MongoDB `createRole` privilege
+        documents: `{"resource": {"db": ..., "collection": ...}, "actions": [...]}`.
+
+        `resource_type` must be either:
+        - `"collection"`: scopes the privilege to `resource_name` within this relation's
+          requested database (e.g. `{"db": database, "collection": resource_name}`).
+        - `"database"`: scopes the privilege to the whole of `resource_name` (or, if empty,
+          this relation's requested database), i.e. every collection in that database.
+
+        Each entry's `privileges` list becomes that resource's `actions`.
+
+        Raises:
+            InvalidEntityPermissionsError: if `entity-permissions` isn't valid JSON, doesn't
+                match the expected shape, or uses an unsupported `resource_type`.
+        """
+        data_interface = DatabaseProviderData(self.model, relation.name)
+        raw_permissions = data_interface.fetch_relation_field(relation.id, "entity-permissions")
+        if not raw_permissions:
+            return []
+
+        database_name = data_interface.fetch_relation_field(relation.id, "database")
+
+        try:
+            permissions = json.loads(raw_permissions)
+        except json.JSONDecodeError as e:
+            raise InvalidEntityPermissionsError(
+                f"entity-permissions for {relation} is not valid JSON: {e}"
+            ) from e
+
+        if not isinstance(permissions, list):
+            raise InvalidEntityPermissionsError(
+                f"entity-permissions for {relation} must be a JSON array."
+            )
+
+        privileges: list[dict] = []
+        for permission in permissions:
+            try:
+                resource_name = permission["resource_name"]
+                resource_type = permission["resource_type"]
+                actions = permission["privileges"]
+            except (KeyError, TypeError) as e:
+                raise InvalidEntityPermissionsError(
+                    f"Invalid entity-permissions entry for {relation}: {permission!r}. "
+                    "Expected keys: resource_name, resource_type, privileges."
+                ) from e
+
+            if resource_type == "collection":
+                resource = {"db": database_name, "collection": resource_name}
+            elif resource_type == "database":
+                resource = {"db": resource_name or database_name, "collection": ""}
+            else:
+                raise InvalidEntityPermissionsError(
+                    f"Unsupported resource_type '{resource_type}' for {relation}. "
+                    "Expected 'collection' or 'database'."
+                )
+
+            if not actions or not isinstance(actions, list):
+                raise InvalidEntityPermissionsError(
+                    f"Invalid privileges list for resource '{resource_name}' on {relation}."
+                )
+
+            privileges.append({"resource": resource, "actions": actions})
+
+        return privileges
+
     def get_requested_entity_name(self, relation: Relation) -> str | None:
         """Resolves the name of the GROUP entity requested on this relation.
 
@@ -431,14 +511,21 @@ class MongoManager(Object, AbstractManagerStatus[CharmState]):
 
         return entity_name
 
-    def add_role(self, relation: Relation, roles: list[DBPrivilege] | None = None) -> None:
+    def add_role(
+        self,
+        relation: Relation,
+        roles: list[DBPrivilege] | None = None,
+        privileges: list[dict] | None = None,
+    ) -> None:
         """Creates a MongoDB role for a GROUP entity requested on a relation.
 
         Unlike a relation user, a GROUP entity is not given its own login credentials. We only
         create a role here, with `roles` describing which built-in/inherited privileges it
-        grants (e.g. `readWrite` on the requested database). The role can then be assigned to
-        users that are authenticated and managed outside of this relation (e.g. via LDAP/x509),
-        matching that group.
+        grants (e.g. `readWrite` on the requested database), and `privileges` describing any
+        additional fine-grained, per-resource privileges requested via `entity-permissions`
+        (see `get_group_entity_privileges`). The role can then be assigned to users that are
+        authenticated and managed outside of this relation (e.g. via LDAP/x509), matching that
+        group.
 
         The role is named after the entity name requested by the client (resolved via
         `get_requested_entity_name`), not after the relation, since that name is meant to be
@@ -451,6 +538,8 @@ class MongoManager(Object, AbstractManagerStatus[CharmState]):
         Args:
             relation: the relation the GROUP entity was requested on.
             roles: list of roles this role should inherit privileges from.
+            privileges: list of fine-grained privilege documents this role should be
+                directly granted, on top of `roles`.
 
         Raises:
             DatabaseRequestedHasNotRunYetError: if the requested entity name can't be resolved
@@ -471,7 +560,7 @@ class MongoManager(Object, AbstractManagerStatus[CharmState]):
 
         with MongoConnection(self.state.mongo_config) as mongo:
             logger.info("Create relation role: %s", role_name)
-            mongo.create_role(role_name=role_name, roles=roles)
+            mongo.create_role(role_name=role_name, privileges=privileges, roles=roles)
 
         managed_roles[str(relation.id)] = role_name
         self.state.app_peer_data.managed_roles = managed_roles
@@ -494,6 +583,37 @@ class MongoManager(Object, AbstractManagerStatus[CharmState]):
 
         if not self.state.is_role(MongoDBRoles.MONGOS):
             data_interface.set_replset(relation.id, self.state.app_peer_data.replica_set)
+
+    def update_role(self, relation: Relation) -> None:
+        """Re-applies a GROUP entity's role privileges/roles after they've changed.
+
+        `add_role` only creates the role once: MongoDB's `createRole` silently no-ops on an
+        already-existing role (see `MongoConnection.create_role`), so it can't be used to
+        apply a changed `entity-permissions` value. This method is the counterpart used on
+        `database_entity_permissions_changed`, recomputing the full desired `roles`/
+        `privileges` (from `extra-group-roles`/`entity-permissions`) and pushing them via
+        `MongoConnection.update_role` (MongoDB's `updateRole`, which replaces both fields
+        wholesale, matching that `entity-permissions` is itself always a full replacement
+        value rather than an incremental grant/revoke).
+
+        Does nothing if this relation doesn't have a role we manage yet (e.g. the initial
+        `database_entity_requested` hasn't been handled by `add_role` yet).
+
+        Raises:
+            InvalidEntityPermissionsError: if the new `entity-permissions` value can't be
+                parsed/applied.
+        """
+        role_name = self.state.app_peer_data.managed_roles.get(str(relation.id))
+        if not role_name:
+            logger.info(f"No managed role for {relation} yet, skipping update.")
+            return
+
+        roles = self.get_group_entity_roles(relation)
+        privileges = self.get_group_entity_privileges(relation)
+
+        with MongoConnection(self.state.mongo_config) as mongo:
+            logger.info("Update relation role: %s", role_name)
+            mongo.update_role(role_name=role_name, privileges=privileges, roles=roles)
 
     def assert_role_name_available(self, role_name: str) -> None:
         """Raises if `role_name` can't be used for a (new) GROUP entity's role.

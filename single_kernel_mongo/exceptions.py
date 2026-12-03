@@ -147,6 +147,14 @@ class RoleNameConflictError(Exception):
     """
 
 
+class InvalidEntityPermissionsError(Exception):
+    """Raised when a GROUP entity's `entity-permissions` field can't be parsed/applied.
+
+    Not transient, same reasoning as `RoleNameConflictError`: retrying won't help, only the
+    client fixing its `entity-permissions` value will.
+    """
+
+
 class ShardAuthError(Exception):
     """Raised when a shard doesn't have the same auth as the config server."""
 
