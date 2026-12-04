@@ -41,7 +41,9 @@ Connect to an application and manage user credentials and authentication:
 
 Manage client connections <manage-client-connections>
 Manage passwords <manage-passwords>
+Create MongoDB roles <create-roles>
 Enable LDAP <enable-ldap>
+Enable OIDC <enable-oidc>
 ```
 
 ### Back up and restore
