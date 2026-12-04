@@ -8,7 +8,6 @@ import pytest
 from single_kernel_mongo.config.statuses import MongoDBStatuses
 from tests.integration.helpers.constants import (
     APPLICATION_APP_NAME,
-    NOBLE_BASE,
     CONFIG_SERVER_APP_NAME,
     CONFIG_SERVER_REL_NAME,
     CONFIG_SERVER_TWO_APP_NAME,
@@ -16,6 +15,7 @@ from tests.integration.helpers.constants import (
     DEPLOYMENT_TIMEOUT,
     FIRST_DATABASE_RELATION_NAME,
     MONGOS_APP_NAME,
+    NOBLE_BASE,
     REPLICATION_APP_NAME,
     S3_APP_NAME,
     SHARD_ONE_APP_NAME,

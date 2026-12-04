@@ -7,12 +7,12 @@ import jubilant
 
 from single_kernel_mongo.config.statuses import LdapStatuses, MongosStatuses
 from tests.integration.helpers.constants import (
-    NOBLE_BASE,
     CLUSTER_COMPONENTS,
     CLUSTER_REL_NAME,
     CONFIG_SERVER_APP_NAME,
     DATA_INTEGRATOR_APP_NAME,
     DEPLOYMENT_TIMEOUT,
+    NOBLE_BASE,
     SHARD_ONE_APP_NAME,
     SHARD_TWO_APP_NAME,
     TIMEOUT,

@@ -8,13 +8,13 @@ from logging import getLogger
 import jubilant
 
 from tests.integration.helpers.constants import (
-    NOBLE_BASE,
     CONTINUOUS_WRITE_APPLICATION,
     CONTINUOUS_WRITE_APPLICATION_BIS,
     DATA_INTEGRATOR_APP_NAME,
     DEFAULT_COLLECTION_NAME,
     DEFAULT_DATABASE_NAME,
     DEPLOYMENT_TIMEOUT,
+    NOBLE_BASE,
     READER_APPLICATION,
     S3_APP_NAME,
     TIMEOUT,

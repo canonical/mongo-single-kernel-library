@@ -26,7 +26,6 @@ from tenacity import RetryError, Retrying, wait_fixed
 from tenacity.stop import stop_after_delay
 
 from tests.integration.helpers.constants import (
-    NOBLE_BASE,
     CHARMED_OPERATOR_USERNAME,
     DEFAULT_DATABASE_NAME,
     DEPLOYMENT_TIMEOUT,
@@ -36,6 +35,7 @@ from tests.integration.helpers.constants import (
     MONGODB_ROCK_CONF_DIR,
     MONGODB_SNAP_CONF_DIR,
     MONGOS_PORT,
+    NOBLE_BASE,
     TEST_DOCUMENTS,
     TIMEOUT,
 )

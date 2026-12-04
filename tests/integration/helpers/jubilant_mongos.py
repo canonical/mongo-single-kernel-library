@@ -15,7 +15,6 @@ from pymongo import MongoClient
 from pymongo.errors import ServerSelectionTimeoutError
 
 from tests.integration.helpers.constants import (
-    NOBLE_BASE,
     CLUSTER_REL_NAME,
     CONFIG_SERVER_APP_NAME,
     CONFIG_SERVER_REL_NAME,
@@ -25,6 +24,7 @@ from tests.integration.helpers.constants import (
     MONGOS_CLUSTER_COMPONENTS,
     MONGOS_PORT,
     MONGOS_SOCKET,
+    NOBLE_BASE,
     PING_CMD,
     SHARD_ONE_APP_NAME,
     SHARD_REL_NAME,

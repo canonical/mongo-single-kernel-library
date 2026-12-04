@@ -7,13 +7,13 @@ import pytest
 
 from single_kernel_mongo.config.statuses import MongosStatuses
 from tests.integration.helpers.constants import (
-    NOBLE_BASE,
     CLUSTER_REL_NAME,
     CONFIG_SERVER_APP_NAME,
     CONFIG_SERVER_REL_NAME,
     DATA_INTEGRATOR_APP_NAME,
     DEPLOYMENT_TIMEOUT,
     MONGOS_APP_NAME,
+    NOBLE_BASE,
     SHARD_ONE_APP_NAME,
     SHARD_REL_NAME,
     TIMEOUT,
