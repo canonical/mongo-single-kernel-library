@@ -8,7 +8,7 @@ from logging import getLogger
 import jubilant
 
 from tests.integration.helpers.constants import (
-    BASE,
+    NOBLE_BASE,
     CONTINUOUS_WRITE_APPLICATION,
     CONTINUOUS_WRITE_APPLICATION_BIS,
     DATA_INTEGRATOR_APP_NAME,
@@ -107,7 +107,7 @@ def test_deploy_apps(
     juju.deploy(
         DATA_INTEGRATOR_APP_NAME,
         channel="latest/stable",
-        base=BASE,
+        base=NOBLE_BASE,
         config={"database-name": "test-database"},
     )
 

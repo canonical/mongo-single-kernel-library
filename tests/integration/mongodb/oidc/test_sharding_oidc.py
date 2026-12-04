@@ -12,12 +12,12 @@ from pymongo.errors import OperationFailure
 
 from single_kernel_mongo.config.statuses import OAuthStatuses
 from tests.integration.helpers.constants import (
-    BASE,
     CLUSTER_COMPONENTS,
     CONFIG_SERVER_APP_NAME,
     DATA_INTEGRATOR_APP_NAME,
     DEPLOYMENT_TIMEOUT,
     MONGOS_APP_NAME,
+    NOBLE_BASE,
 )
 from tests.integration.helpers.jubilant_common import (
     deploy_charm,
@@ -28,7 +28,6 @@ from tests.integration.helpers.jubilant_oidc import (
     ENDPOINT_OAUTH_CERT_PROVIDER,
     OAUTH_CERT_OFFER,
     OAUTH_OFFER,
-    assert_not_oidc_ca_file,
     assert_not_oidc_ca_reference_in_config,
     assert_not_oidc_identity_provider,
     configure_authentik_signing_key,
@@ -38,6 +37,7 @@ from tests.integration.helpers.jubilant_oidc import (
     deploy_authentik,
     generate_mongodb_oidc_client,
     get_oidc_access_token,
+    has_oidc_ca_file,
     teardown_authentik_offers,
 )
 from tests.integration.helpers.jubilant_sharding import (
@@ -83,7 +83,7 @@ def test_build_and_deploy(
     juju.deploy(
         DATA_INTEGRATOR_APP_NAME,
         channel="latest/stable",
-        base=BASE,
+        base=NOBLE_BASE,
         config={"database-name": "test-database"},
     )
     juju.integrate(DATA_INTEGRATOR_APP_NAME, MONGOS_APP_NAME)
@@ -158,7 +158,7 @@ def test_integrate_oauth_certificates(juju: jubilant.Juju, substrate: Substrate)
 
     for unit in juju.status().get_units(config_server):
         assert_not_oidc_identity_provider(juju, substrate, unit)
-        assert_not_oidc_ca_file(juju, substrate, unit)
+        assert not has_oidc_ca_file(juju, substrate, unit)
 
 
 def test_oidc_user_can_write_and_read(
@@ -211,6 +211,9 @@ def test_remove_oauth_blocks_and_prevents_writes(
 
     for unit in juju.status().get_units(MONGOS_APP_NAME):
         assert_not_oidc_identity_provider(juju, substrate, unit, container="mongos")
+        assert has_oidc_ca_file(
+            juju, substrate, unit, container="mongos"
+        ), f"{unit} is missing the OAuth CA file after removing OAuth"
 
     with generate_mongodb_oidc_client(
         juju, substrate, MONGOS_APP_NAME, token, mongos=True, external=True
@@ -265,7 +268,7 @@ def test_restore_oauth_then_remove_certificates_prevents_writes(
     )
 
     for unit in juju.status().get_units(MONGOS_APP_NAME):
-        assert_not_oidc_ca_file(juju, substrate, unit, container="mongos")
+        assert not has_oidc_ca_file(juju, substrate, unit, container="mongos")
         assert_not_oidc_ca_reference_in_config(juju, substrate, unit, container="mongos")
 
     with generate_mongodb_oidc_client(

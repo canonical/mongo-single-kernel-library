@@ -26,7 +26,7 @@ from tenacity import RetryError, Retrying, wait_fixed
 from tenacity.stop import stop_after_delay
 
 from tests.integration.helpers.constants import (
-    BASE,
+    NOBLE_BASE,
     CHARMED_OPERATOR_USERNAME,
     DEFAULT_DATABASE_NAME,
     DEPLOYMENT_TIMEOUT,
@@ -161,7 +161,7 @@ def deploy_charm(
     if revision is not None:
         channel = channel or "8/beta"
     if substrate == Substrate.k8s:
-        base = base or BASE
+        base = base or NOBLE_BASE
         juju.deploy(
             charm,
             app=app_name,
@@ -403,14 +403,17 @@ def unit_has_file(
     """Check whether `filename` exists in `dir_path` on the unit.
 
     Returns False (rather than raising) if `dir_path` itself doesn't exist.
+    Other command failures propagate to the caller.
     """
     try:
-        files = run_command_on_server(
-            juju, substrate, unit_name, f"ls {dir_path}", container=container
+        run_command_on_server(
+            juju, substrate, unit_name, f"test -f {dir_path}/{filename}", container=container
         )
-    except jubilant.CLIError:
-        return False
-    return filename in files
+    except jubilant.CLIError as exc:
+        if exc.returncode == 1 and not exc.stderr:
+            return False
+        raise
+    return True
 
 
 def read_remote_file(
@@ -749,7 +752,7 @@ def deploy_application(
         charm=application_path,
         app=app_name,
         num_units=1,
-        base=BASE,
+        base=NOBLE_BASE,
         constraints=constraints,
         config={"database-name": database_name},
         bind=bind,

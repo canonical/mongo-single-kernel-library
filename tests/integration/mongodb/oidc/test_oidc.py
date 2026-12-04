@@ -23,7 +23,6 @@ from tests.integration.helpers.jubilant_oidc import (
     ENDPOINT_OAUTH_CERT_PROVIDER,
     OAUTH_CERT_OFFER,
     OAUTH_OFFER,
-    assert_not_oidc_ca_file,
     assert_not_oidc_ca_reference_in_config,
     assert_not_oidc_identity_provider,
     configure_authentik_signing_key,
@@ -33,6 +32,7 @@ from tests.integration.helpers.jubilant_oidc import (
     deploy_authentik,
     generate_mongodb_oidc_client,
     get_oidc_access_token,
+    has_oidc_ca_file,
     teardown_authentik_offers,
 )
 from tests.integration.helpers.status_helpers import (
@@ -180,6 +180,9 @@ def test_remove_oauth_blocks_and_prevents_writes(
 
     for unit in juju.status().get_units(app_name):
         assert_not_oidc_identity_provider(juju, substrate, unit)
+        assert has_oidc_ca_file(
+            juju, substrate, unit
+        ), f"{unit} is missing the OAuth CA file after removing OAuth"
 
 
 def test_restore_oauth_then_remove_certificates_prevents_writes(
@@ -221,7 +224,7 @@ def test_restore_oauth_then_remove_certificates_prevents_writes(
     )
 
     for unit in juju.status().get_units(app_name):
-        assert_not_oidc_ca_file(juju, substrate, unit)
+        assert not has_oidc_ca_file(juju, substrate, unit)
         assert_not_oidc_ca_reference_in_config(juju, substrate, unit)
 
     with generate_mongodb_oidc_client(juju, substrate, app_name, token) as client:

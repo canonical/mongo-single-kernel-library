@@ -376,7 +376,9 @@ class OAuthManager(Object, AbstractManagerStatus[CharmState]):
                     self.set_status(status, scope="unit")
 
     @staticmethod
-    def _check_provider_connection(provider: OauthProviderConfig | None, ca: str | None) -> None:
+    def _check_provider_connection(
+        provider: OauthProviderConfig | None, ca: str | None, *, timeout: float = 5
+    ) -> None:
         """Validate HTTPS discovery metadata of the oauth provider.
 
         Raises:
@@ -388,7 +390,7 @@ class OAuthManager(Object, AbstractManagerStatus[CharmState]):
         if provider is None or not provider.issuer_url:
             raise OauthProviderDataMissingError("Waiting for OAuth provider information.")
 
-        payload = fetch_issuer_discovery(provider.issuer_url, ca)
+        payload = fetch_issuer_discovery(provider.issuer_url, ca, timeout=timeout)
         try:
             document = json.loads(payload)
         except ValueError as err:
@@ -403,7 +405,7 @@ class OAuthManager(Object, AbstractManagerStatus[CharmState]):
     ) -> OAuthState | None:
         """Translate provider check failures into oauth states."""
         try:
-            OAuthManager._check_provider_connection(provider, ca)
+            OAuthManager._check_provider_connection(provider, ca, timeout=1)
         except OauthProviderDataMissingError:
             return OAuthState.WAITING_FOR_PROVIDER_DATA
         except OauthIssuerTLSError:

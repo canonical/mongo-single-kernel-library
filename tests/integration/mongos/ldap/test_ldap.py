@@ -7,7 +7,7 @@ import jubilant
 
 from single_kernel_mongo.config.statuses import LdapStatuses, MongosStatuses
 from tests.integration.helpers.constants import (
-    BASE,
+    NOBLE_BASE,
     CLUSTER_COMPONENTS,
     CLUSTER_REL_NAME,
     CONFIG_SERVER_APP_NAME,
@@ -119,7 +119,7 @@ def test_build_and_deploy_mongos(
     juju.deploy(
         DATA_INTEGRATOR_APP_NAME,
         channel="latest/stable",
-        base=BASE,
+        base=NOBLE_BASE,
         num_units=1,
         config={"database-name": "test-database"},
     )

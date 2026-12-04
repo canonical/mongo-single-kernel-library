@@ -7,7 +7,7 @@ import pytest
 
 from single_kernel_mongo.config.statuses import MongosStatuses
 from tests.integration.helpers.constants import (
-    BASE,
+    NOBLE_BASE,
     CLUSTER_REL_NAME,
     CONFIG_SERVER_APP_NAME,
     CONFIG_SERVER_REL_NAME,
@@ -51,7 +51,7 @@ def test_build_and_deploy(
     juju.deploy(
         DATA_INTEGRATOR_APP_NAME,
         channel="latest/stable",
-        base=BASE,
+        base=NOBLE_BASE,
         config={"database-name": "test-database"},
     )
     juju.deploy(mongos_client_application_path, app=MONGOS_CLIENT_APPLICATION)

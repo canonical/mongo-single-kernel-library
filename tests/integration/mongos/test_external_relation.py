@@ -7,7 +7,7 @@ import pytest
 
 from single_kernel_mongo.config.statuses import MongosStatuses
 from tests.integration.helpers.constants import (
-    BASE,
+    NOBLE_BASE,
     CLUSTER_REL_NAME,
     CONFIG_SERVER_APP_NAME,
     CONFIG_SERVER_REL_NAME,
@@ -46,7 +46,7 @@ def test_build_and_deploy(
     mongos_resource: dict[str, str],
 ) -> None:
     """Build and deploy a sharded cluster."""
-    juju.deploy(DATA_INTEGRATOR_APP_NAME, channel="latest/stable", base=BASE)
+    juju.deploy(DATA_INTEGRATOR_APP_NAME, channel="latest/stable", base=NOBLE_BASE)
     deploy_charm(
         juju,
         mongodb_charm,

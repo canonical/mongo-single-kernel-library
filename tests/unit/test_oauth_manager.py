@@ -628,10 +628,12 @@ def test_check_provider_returns_none_on_success(provider):
     with patch(
         "single_kernel_mongo.managers.oauth.fetch_issuer_discovery",
         return_value=json.dumps(document),
-    ):
+    ) as discovery:
         assert OAuthManager._check_provider_connection(provider, None) is None
+        discovery.assert_called_once_with(provider.issuer_url, None, timeout=5)
         manager = object.__new__(OAuthManager)
         assert manager._get_provider_connection_status(provider, None) is None
+        discovery.assert_called_with(provider.issuer_url, None, timeout=1)
 
 
 @pytest.mark.parametrize(

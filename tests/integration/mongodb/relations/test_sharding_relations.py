@@ -8,7 +8,7 @@ import pytest
 from single_kernel_mongo.config.statuses import MongoDBStatuses
 from tests.integration.helpers.constants import (
     APPLICATION_APP_NAME,
-    BASE,
+    NOBLE_BASE,
     CONFIG_SERVER_APP_NAME,
     CONFIG_SERVER_REL_NAME,
     CONFIG_SERVER_TWO_APP_NAME,
@@ -96,7 +96,7 @@ def test_build_and_deploy(
     juju.deploy(
         DATA_INTEGRATOR_APP_NAME,
         channel="latest/stable",
-        base=BASE,
+        base=NOBLE_BASE,
         config={"extra-user-roles": "admin"},
     )
 
@@ -112,7 +112,7 @@ def test_build_and_deploy(
         client_relation_charm_path,
         app=APPLICATION_APP_NAME,
         num_units=1,
-        base=BASE,
+        base=NOBLE_BASE,
     )
 
     juju.wait(

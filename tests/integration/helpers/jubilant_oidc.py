@@ -410,13 +410,13 @@ def assert_not_oidc_identity_provider(
     ), f"{unit} still allows the MONGODB-OIDC authentication mechanism"
 
 
-def assert_not_oidc_ca_file(
+def has_oidc_ca_file(
     juju: jubilant.Juju, substrate: Substrate, unit: str, container: str = "mongod"
-) -> None:
-    """Assert that this unit does not have the OAuth CA bundle written locally."""
-    assert not unit_has_file(
+) -> bool:
+    """Return whether this unit has the OAuth CA bundle written locally."""
+    return unit_has_file(
         juju, substrate, unit, oauth_ca_dir(substrate), "oauth-ca.crt", container=container
-    ), f"{unit} still has the OAuth CA file written locally"
+    )
 
 
 def assert_not_oidc_ca_reference_in_config(

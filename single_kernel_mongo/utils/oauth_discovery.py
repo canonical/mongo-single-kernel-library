@@ -24,10 +24,11 @@ from single_kernel_mongo.exceptions import (
 )
 
 
-def fetch_issuer_discovery(issuer: str, ca: str | None) -> bytes:
+def fetch_issuer_discovery(issuer: str, ca: str | None, timeout: float = 5) -> bytes:
     """Fetch an OIDC issuer's discovery metadata using a temporary CA bundle when supplied.
 
     The temporary CA file is cleaned up on success and failure.
+    The timeout is passed to Requests in seconds for connection and read operations.
 
     Raises:
         OauthIssuerTLSError: HTTPS is required, or certificate verification failed.
@@ -47,9 +48,9 @@ def fetch_issuer_discovery(issuer: str, ca: str | None) -> bytes:
             with NamedTemporaryFile(mode="w", encoding="utf-8") as bundle:
                 bundle.write(ca)
                 bundle.flush()
-                response = requests.get(discovery_url, verify=bundle.name, timeout=5)
+                response = requests.get(discovery_url, verify=bundle.name, timeout=timeout)
         else:
-            response = requests.get(discovery_url, timeout=5)
+            response = requests.get(discovery_url, timeout=timeout)
         response.raise_for_status()
         return response.content
     except requests.HTTPError as err:

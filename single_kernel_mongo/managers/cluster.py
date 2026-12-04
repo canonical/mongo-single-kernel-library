@@ -835,7 +835,7 @@ class ClusterRequirer(Object):
             return [OAuthStatuses.WAITING_FOR_OAUTH_DATA.value]
 
         try:
-            fetch_issuer_discovery(issuer, self.state.cluster.oauth_ca)
+            fetch_issuer_discovery(issuer, self.state.cluster.oauth_ca, timeout=1)
         except OauthIssuerTLSError:
             return [OAuthStatuses.ISSUER_TLS_ERROR.value]
         except OauthIssuerUnreachableError:
