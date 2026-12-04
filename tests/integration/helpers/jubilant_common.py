@@ -400,20 +400,10 @@ def unit_has_file(
     filename: str,
     container: str = "mongod",
 ) -> bool:
-    """Check whether `filename` exists in `dir_path` on the unit.
-
-    Returns False (rather than raising) if `dir_path` itself doesn't exist.
-    Other command failures propagate to the caller.
-    """
-    try:
-        run_command_on_server(
-            juju, substrate, unit_name, f"test -f {dir_path}/{filename}", container=container
-        )
-    except jubilant.CLIError as exc:
-        if exc.returncode == 1 and not exc.stderr:
-            return False
-        raise
-    return True
+    """Check whether `filename` exists as a regular file in `dir_path` on the unit."""
+    command = f"test -f {dir_path}/{filename} && echo exists || echo missing"
+    stdout = run_command_on_server(juju, substrate, unit_name, command, container=container)
+    return stdout.strip() == "exists"
 
 
 def read_remote_file(
