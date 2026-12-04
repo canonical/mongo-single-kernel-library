@@ -157,24 +157,28 @@ class AppPeerReplicaSet(AbstractRelationState[DataPeerData]):
         self.update({AppPeerDataKeys.MANAGED_USERS_KEY.value: json.dumps(sorted(value))})
 
     @property
-    def managed_roles(self) -> dict[str, str]:
-        """Returns the stored mapping of relation id to its managed role name.
-
-        Unlike relation users (named deterministically as `relation-{id}`), a role created
-        for a GROUP entity is named after the entity name requested by the client, which is
-        not derivable from the relation id. This mapping lets us recover that name later,
-        e.g. when the relation is being removed.
-        """
+    def managed_roles(self) -> dict[int, str]:
+        """Returns the stored mapping of relation id to its managed role name."""
         if not self.relation:
             return {}
 
-        return json.loads(self.relation_data.get(AppPeerDataKeys.MANAGED_ROLES_KEY.value, "{}"))
+        return {
+            int(relation_id): name
+            for relation_id, name in json.loads(
+                self.relation_data.get(AppPeerDataKeys.MANAGED_ROLES_KEY.value, "{}")
+            ).items()
+        }
 
     @managed_roles.setter
-    def managed_roles(self, value: dict[str, str]) -> None:
+    def managed_roles(self, value: dict[int, str]) -> None:
         """Stores the relation id to managed role name mapping."""
-        self.update({AppPeerDataKeys.MANAGED_ROLES_KEY.value: json.dumps(value)})
-
+        self.update(
+            {
+                AppPeerDataKeys.MANAGED_ROLES_KEY.value: json.dumps(
+                    {str(relation_id): name for relation_id, name in value.items()}
+                )
+            }
+        )
 
     @property
     def mongos_hosts(self) -> list[str]:

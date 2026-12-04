@@ -23,7 +23,7 @@ from data_platform_helpers.advanced_statuses.protocol import (
 )
 from data_platform_helpers.advanced_statuses.types import Scope
 from ops import Object
-from ops.model import ModelError, Relation, SecretNotFoundError
+from ops.model import Relation
 from pymongo.errors import (
     AutoReconnect,
     OperationFailure,
@@ -39,14 +39,12 @@ from single_kernel_mongo.exceptions import (
     DatabaseRequestedHasNotRunYetError,
     DeployedWithoutTrustError,
     FailedToElectNewPrimaryError,
-    InvalidEntityPermissionsError,
     MissingCredentialsError,
+    RoleNameChangedError,
     RoleNameConflictError,
     SetPasswordError,
 )
 from single_kernel_mongo.lib.charms.data_platform_libs.v0.data_interfaces import (
-    ENTITY_GROUP,
-    ENTITY_USER,
     DatabaseProviderData,
 )
 from single_kernel_mongo.managers.k8s import K8sManager
@@ -65,7 +63,6 @@ from single_kernel_mongo.utils.mongodb_users import (
     CharmedLogRotateUser,
     CharmedOperatorUser,
     CharmedStatsUser,
-    DBPrivilege,
     MongoDBUser,
 )
 from single_kernel_mongo.utils.network_helpers import (
@@ -242,48 +239,31 @@ class MongoManager(Object, AbstractManagerStatus[CharmState]):
         with MongoConnection(config, direct=True) as mongo:
             mongo.set_cluster_ip_source_allowlist(allowlist)
 
-    def reconcile_mongo_users_and_dbs(
-        self,
-        relation: Relation,
-        relation_departing: bool = False,
-        relation_changed: bool = False,
-    ):
-        """Oversees the users of the relation.
+    def reconcile_client_access(self, relation: Relation) -> None:
+        """Ensures a user or role exists, and matches the current request, for this relation.
 
-        Function manages user by removing, updated, and creating
-        users; and dropping databases when necessary.
-
-        Args:
-            relation: The relation are working with.
-            departing: If this is a relation broken event.
-            event: relation event or None.
+        Dispatches to roles or plain users depending on whether a GROUP entity was requested.
+        Each path is individually idempotent - safe to call repeatedly for the same relation,
+        whether this is the first request or a later update (e.g. `entity-permissions`
+        changing) - mirroring how `add_user`+`update_user` already behave for a plain user.
 
         Raises:
             PyMongoError
         """
-        match (relation_departing, relation_changed):
-            case (False, False):
-                if self.is_group_entity_requested(relation):
-                    if str(relation.id) in self.state.app_peer_data.managed_roles:
-                        # The role already exists: this is `database_entity_permissions_
-                        # changed` (not the initial request), re-apply its new privileges.
-                        self.update_role(relation)
-                    else:
-                        self.add_role(
-                            relation,
-                            self.get_group_entity_roles(relation),
-                            self.get_group_entity_privileges(relation),
-                        )
-                else:
-                    self.add_user(relation)
-                    self.update_user(relation)
-            case (True, False):
-                self.remove_user(relation)
-                self.remove_role(relation)
-            case (False, True):
-                self.update_diff(relation)
-            case (True, True):
-                raise ValueError("This case should never happen")
+        if self.state.entities.is_group_entity_requested(relation):
+            self.add_role(relation)
+        else:
+            self.add_user(relation)
+            self.update_user(relation)
+
+    def remove_client_access(self, relation: Relation) -> None:
+        """Removes the user or role associated with this relation, whichever exists.
+
+        Raises:
+            PyMongoError
+        """
+        self.remove_user(relation)
+        self.remove_role(relation)
 
     def update_diff(self, relation: Relation):
         """Update the relation databag with the diff of data.
@@ -373,280 +353,6 @@ class MongoManager(Object, AbstractManagerStatus[CharmState]):
                     relation.id, config.replset or self.state.app_peer_data.replica_set
                 )
 
-    def is_group_entity_requested(self, relation: Relation) -> bool:
-        """Returns True if a GROUP entity (i.e. a role) was requested on this relation."""
-        data_interface = DatabaseProviderData(self.model, relation.name)
-        return data_interface.fetch_relation_field(relation.id, "entity-type") == ENTITY_GROUP
-
-    def is_user_entity_requested(self, relation: Relation) -> bool:
-        """Returns True if an explicit USER entity was requested on this relation.
-
-        Explicit USER entities (as opposed to the default/plain user-creation flow, where no
-        `entity-type` is set at all) are not supported: only GROUP entities (roles) are.
-        """
-        data_interface = DatabaseProviderData(self.model, relation.name)
-        return data_interface.fetch_relation_field(relation.id, "entity-type") == ENTITY_USER
-
-    def get_group_entity_roles(self, relation: Relation) -> list[DBPrivilege]:
-        """Computes the roles a GROUP entity's role should inherit from `extra-group-roles`.
-
-        Mirrors how `get_config` resolves `extra-user-roles` into `MongoConfiguration.
-        supported_roles` for a relation user, reusing the same role mapping
-        (`default` -> `readWrite`/`enableSharding` on the requested database, etc.)
-        """
-        data_interface = DatabaseProviderData(self.model, relation.name)
-        database_name = data_interface.fetch_relation_field(relation.id, "database")
-        extra_group_roles = (
-            data_interface.fetch_relation_field(relation.id, "extra-group-roles") or "default"
-        )
-        config = from_dict(
-            data_class=MongoConfiguration,
-            data={
-                "database": database_name,
-                "username": "",
-                "password": "",
-                "hosts": set(),
-                "roles": set(extra_group_roles.split(",")),
-                "tls_enabled": False,
-            },
-        )
-        return config.supported_roles
-
-    def get_group_entity_privileges(self, relation: Relation) -> list[dict]:
-        """Computes the fine-grained privileges a GROUP entity's role should have.
-
-        Parses `entity-permissions` (a JSON array of `{"resource_name": ..., "resource_type":
-        ..., "privileges": [...]}` objects, shared generically by the client e.g. via
-        data-integrator's `entity-permissions` config) into MongoDB `createRole` privilege
-        documents: `{"resource": {"db": ..., "collection": ...}, "actions": [...]}`.
-
-        `resource_type` must be either:
-        - `"collection"`: scopes the privilege to `resource_name` within this relation's
-          requested database (e.g. `{"db": database, "collection": resource_name}`).
-        - `"database"`: scopes the privilege to the whole of `resource_name` (or, if empty,
-          this relation's requested database), i.e. every collection in that database.
-
-        Each entry's `privileges` list becomes that resource's `actions`.
-
-        Raises:
-            InvalidEntityPermissionsError: if `entity-permissions` isn't valid JSON, doesn't
-                match the expected shape, or uses an unsupported `resource_type`.
-        """
-        data_interface = DatabaseProviderData(self.model, relation.name)
-        raw_permissions = data_interface.fetch_relation_field(relation.id, "entity-permissions")
-        if not raw_permissions:
-            return []
-
-        database_name = data_interface.fetch_relation_field(relation.id, "database")
-
-        try:
-            permissions = json.loads(raw_permissions)
-        except json.JSONDecodeError as e:
-            raise InvalidEntityPermissionsError(
-                f"entity-permissions for {relation} is not valid JSON: {e}"
-            ) from e
-
-        if not isinstance(permissions, list):
-            raise InvalidEntityPermissionsError(
-                f"entity-permissions for {relation} must be a JSON array."
-            )
-
-        privileges: list[dict] = []
-        for permission in permissions:
-            try:
-                resource_name = permission["resource_name"]
-                resource_type = permission["resource_type"]
-                actions = permission["privileges"]
-            except (KeyError, TypeError) as e:
-                raise InvalidEntityPermissionsError(
-                    f"Invalid entity-permissions entry for {relation}: {permission!r}. "
-                    "Expected keys: resource_name, resource_type, privileges."
-                ) from e
-
-            if resource_type == "collection":
-                resource = {"db": database_name, "collection": resource_name}
-            elif resource_type == "database":
-                resource = {"db": resource_name or database_name, "collection": ""}
-            else:
-                raise InvalidEntityPermissionsError(
-                    f"Unsupported resource_type '{resource_type}' for {relation}. "
-                    "Expected 'collection' or 'database'."
-                )
-
-            if not actions or not isinstance(actions, list):
-                raise InvalidEntityPermissionsError(
-                    f"Invalid privileges list for resource '{resource_name}' on {relation}."
-                )
-
-            privileges.append({"resource": resource, "actions": actions})
-
-        return privileges
-
-    def get_requested_entity_name(self, relation: Relation) -> str | None:
-        """Resolves the name of the GROUP entity requested on this relation.
-
-        The requirer side (e.g. data-integrator) writes the requested entity's name and
-        password into a Juju secret, and shares its id through the `requested-entity-secret`
-        relation field. `DatabaseRequestedEvent` has a `requested_entity_secret_content`
-        helper that does this resolution, but it's not available on
-        `DatabaseEntityRequestedEvent` (the event we actually get for GROUP/entity requests),
-        so we resolve it ourselves here.
-        """
-        data_interface = DatabaseProviderData(self.model, relation.name)
-        secret_uri = data_interface.fetch_relation_field(relation.id, "requested-entity-secret")
-        if not secret_uri:
-            return None
-
-        try:
-            content = self.state.get_secret_from_id(secret_uri)
-        except (ValueError, ModelError, SecretNotFoundError) as e:
-            logger.warning(
-                "Unable to access requested-entity-secret for %s: %r", relation, e
-            )
-            return None
-
-        if not (entity_name := content.get("entity-name")):
-            logger.warning("Invalid requested-entity-secret for %s: no entity name", relation)
-            return None
-
-        return entity_name
-
-    def add_role(
-        self,
-        relation: Relation,
-        roles: list[DBPrivilege] | None = None,
-        privileges: list[dict] | None = None,
-    ) -> None:
-        """Creates a MongoDB role for a GROUP entity requested on a relation.
-
-        Unlike a relation user, a GROUP entity is not given its own login credentials. We only
-        create a role here, with `roles` describing which built-in/inherited privileges it
-        grants (e.g. `readWrite` on the requested database), and `privileges` describing any
-        additional fine-grained, per-resource privileges requested via `entity-permissions`
-        (see `get_group_entity_privileges`). The role can then be assigned to users that are
-        authenticated and managed outside of this relation (e.g. via LDAP/x509), matching that
-        group.
-
-        The role is named after the entity name requested by the client (resolved via
-        `get_requested_entity_name`), not after the relation, since that name is meant to be
-        shared/referenced outside of this relation.
-
-        Once created, confirms the entity to the requirer via `set_entity_credentials` (and
-        the usual `database`/`endpoints`/`tls`/`replset` fields), so the `database_entity_
-        created` event fires on their side.
-
-        Args:
-            relation: the relation the GROUP entity was requested on.
-            roles: list of roles this role should inherit privileges from.
-            privileges: list of fine-grained privilege documents this role should be
-                directly granted, on top of `roles`.
-
-        Raises:
-            DatabaseRequestedHasNotRunYetError: if the requested entity name can't be resolved
-                yet (e.g. the secret isn't readable/granted yet).
-            RoleNameConflictError: if the requested entity name is reserved, or already
-                claimed by another relation.
-        """
-        role_name = self.get_requested_entity_name(relation)
-        if not role_name:
-            logger.info(f"Requested entity name for {relation} is not available yet, skipping.")
-            raise DatabaseRequestedHasNotRunYetError
-
-        data_interface = DatabaseProviderData(self.model, relation.name)
-        managed_roles = self.state.app_peer_data.managed_roles
-
-        if managed_roles.get(str(relation.id)) != role_name:
-            self.assert_role_name_available(role_name)
-
-        with MongoConnection(self.state.mongo_config) as mongo:
-            logger.info("Create relation role: %s", role_name)
-            mongo.create_role(role_name=role_name, privileges=privileges, roles=roles)
-
-        managed_roles[str(relation.id)] = role_name
-        self.state.app_peer_data.managed_roles = managed_roles
-
-        # Confirm the entity (role) creation back to the requirer. Unlike a relation user, a
-        # GROUP entity isn't given its own login credentials, so we share its name but no
-        # password (mirrors `add_user`'s `set_credentials`, using `set_entity_credentials`).
-        database_name = data_interface.fetch_relation_field(relation.id, "database")
-        data_interface.set_database(relation.id, database_name)
-        data_interface.set_entity_credentials(relation.id, entity_name=role_name)
-
-        if self.state.is_role(MongoDBRoles.CONFIG_SERVER):
-            return
-
-        data_interface.set_endpoints(relation.id, ",".join(sorted(self.state.hosts_for(relation))))
-
-        if ext_tls_ca := self.state.tls.get_secret(internal=False, label_name=SECRET_CA_LABEL):
-            data_interface.set_tls(relation.id, "True")
-            data_interface.set_tls_ca(relation.id, ext_tls_ca)
-
-        if not self.state.is_role(MongoDBRoles.MONGOS):
-            data_interface.set_replset(relation.id, self.state.app_peer_data.replica_set)
-
-    def update_role(self, relation: Relation) -> None:
-        """Re-applies a GROUP entity's role privileges/roles after they've changed.
-
-        `add_role` only creates the role once: MongoDB's `createRole` silently no-ops on an
-        already-existing role (see `MongoConnection.create_role`), so it can't be used to
-        apply a changed `entity-permissions` value. This method is the counterpart used on
-        `database_entity_permissions_changed`, recomputing the full desired `roles`/
-        `privileges` (from `extra-group-roles`/`entity-permissions`) and pushing them via
-        `MongoConnection.update_role` (MongoDB's `updateRole`, which replaces both fields
-        wholesale, matching that `entity-permissions` is itself always a full replacement
-        value rather than an incremental grant/revoke).
-
-        Does nothing if this relation doesn't have a role we manage yet (e.g. the initial
-        `database_entity_requested` hasn't been handled by `add_role` yet).
-
-        Raises:
-            InvalidEntityPermissionsError: if the new `entity-permissions` value can't be
-                parsed/applied.
-        """
-        role_name = self.state.app_peer_data.managed_roles.get(str(relation.id))
-        if not role_name:
-            logger.info(f"No managed role for {relation} yet, skipping update.")
-            return
-
-        roles = self.get_group_entity_roles(relation)
-        privileges = self.get_group_entity_privileges(relation)
-
-        with MongoConnection(self.state.mongo_config) as mongo:
-            logger.info("Update relation role: %s", role_name)
-            mongo.update_role(role_name=role_name, privileges=privileges, roles=roles)
-
-    def assert_role_name_available(self, role_name: str) -> None:
-        """Raises if `role_name` can't be used for a (new) GROUP entity's role.
-
-        Enforces, in order:
-        1. The name isn't reserved (a MongoDB built-in role, or one of the charm's own
-           internal custom roles - see `RESERVED_ROLE_NAMES`).
-        2. The name isn't already claimed by another relation (first relation to request a
-           given name wins; tracked via `managed_roles`).
-        3. As defense in depth, the role doesn't already exist in MongoDB at all (catches
-           roles created outside of this mechanism entirely, e.g. manually by an operator, or
-           orphaned leftovers we lost track of).
-
-        This is only meant to guard a *new* claim: callers must skip it when `role_name` is
-        already the one this exact relation owns (idempotent re-runs).
-
-        Raises:
-            RoleNameConflictError: if any of the above checks fail.
-        """
-        if role_name in RESERVED_ROLE_NAMES:
-            raise RoleNameConflictError(
-                f"'{role_name}' is a reserved role name and cannot be used by a relation."
-            )
-
-        if role_name in self.state.app_peer_data.managed_roles.values():
-            raise RoleNameConflictError(f"'{role_name}' is already in use by another relation.")
-
-        with MongoConnection(self.state.mongo_config) as mongo:
-            if mongo.role_exists(role_name):
-                raise RoleNameConflictError(
-                    f"'{role_name}' already exists and isn't managed by this relation."
-                )
-
     def update_user(self, relation: Relation) -> None:
         """Update the user for this relation."""
         data_interface = DatabaseProviderData(
@@ -721,6 +427,90 @@ class MongoManager(Object, AbstractManagerStatus[CharmState]):
             managed_users.remove(username)
         self.state.app_peer_data.managed_users = managed_users
 
+    def add_role(self, relation: Relation) -> None:
+        """Creates or updates the MongoDB role for a GROUP entity requested on a relation.
+
+        The role name is obtained from the `requested-entity-secret` relation field.
+        The roles are obtained from `extra-group-roles`.
+        The privileges are obtained from `entity-permissions`.
+
+        Args:
+            relation: the relation the GROUP entity was requested on.
+
+        Raises:
+            DatabaseRequestedHasNotRunYetError: if the requested entity name can't be resolved
+                yet (e.g. the secret isn't readable/granted yet).
+            RoleNameConflictError: if the requested entity name is reserved, or already
+                claimed by another relation (only checked the first time).
+            RoleNameChangedError: renaming groups isn't supported.
+            InvalidEntityPermissionsError: if `entity-permissions` can't be parsed/applied.
+            InvalidEntityRolesError: if `extra-group-roles` contains an unrecognized value.
+            OperationFailure: if there is an error creating/updating the role in MongoDB.
+        """
+        role_name = self.state.entities.get_requested_entity_name(relation)
+        if not role_name:
+            logger.info(f"Requested entity name for {relation} is not available yet, skipping.")
+            raise DatabaseRequestedHasNotRunYetError
+
+        managed_roles = self.state.app_peer_data.managed_roles
+        old_role_name = managed_roles.get(relation.id)
+
+        if old_role_name is not None and old_role_name != role_name:
+            raise RoleNameChangedError(
+                f"{relation} requested entity name changed from {old_role_name!r} to "
+                f"{role_name!r}. This isn't supported."
+            )
+
+        if old_role_name is None:
+            # This relation has never successfully claimed a name before.
+            self.assert_role_name_available(relation, role_name)
+
+        roles = self.state.entities.get_group_entity_roles(relation)
+        privileges = self.state.entities.get_group_entity_privileges(relation)
+
+        with MongoConnection(self.state.mongo_config) as mongo:
+            if mongo.role_exists(role_name):
+                mongo.update_role(role_name=role_name, privileges=privileges, roles=roles)
+                logger.info("Relation role updated: %s", role_name)
+            else:
+                mongo.create_role(role_name=role_name, privileges=privileges, roles=roles)
+                logger.info("Relation role created: %s", role_name)
+
+        managed_roles[relation.id] = role_name
+        self.state.app_peer_data.managed_roles = managed_roles
+
+        self.update_app_relation_data_for_entity(relation, role_name)
+
+    def assert_role_name_available(self, relation: Relation, role_name: str) -> None:
+        """Raises if the role name can't be used for a (new) GROUP entity's role.
+
+        `relation` is only used to exclude its own current `managed_roles` entry from
+        the "claimed by another relation" check - callers only call this for a name this
+        relation doesn't already have, but `managed_roles` may still (briefly, or due
+        to drift) hold a stale entry for it.
+
+        Raises:
+            RoleNameConflictError: if any of the checks fail.
+        """
+        if role_name in RESERVED_ROLE_NAMES:
+            raise RoleNameConflictError(
+                f"'{role_name}' is a reserved role name and cannot be used by a relation."
+            )
+
+        other_roles = {
+            rid: name
+            for rid, name in self.state.app_peer_data.managed_roles.items()
+            if rid != relation.id
+        }
+        if role_name in other_roles.values():
+            raise RoleNameConflictError(f"'{role_name}' is already in use by another relation.")
+
+        with MongoConnection(self.state.mongo_config) as mongo:
+            if mongo.role_exists(role_name):
+                raise RoleNameConflictError(
+                    f"'{role_name}' already exists and isn't managed by this relation."
+                )
+
     def remove_role(self, relation: Relation) -> None:
         """Removes the role associated to this relation from Charmed MongoDB.
 
@@ -731,7 +521,7 @@ class MongoManager(Object, AbstractManagerStatus[CharmState]):
             PyMongoError
         """
         managed_roles = self.state.app_peer_data.managed_roles
-        role_name = managed_roles.get(str(relation.id))
+        role_name = managed_roles.get(relation.id)
 
         # Nothing to do if we never created a role for this relation.
         if not role_name:
@@ -743,10 +533,10 @@ class MongoManager(Object, AbstractManagerStatus[CharmState]):
         # Don't remove a role that doesn't exist
         if has_role:
             with MongoConnection(self.state.mongo_config) as mongo:
-                logger.info("Remove relation role: %s", role_name)
                 mongo.drop_role(role_name)
+                logger.info("Relation role %s removed", role_name)
 
-        managed_roles.pop(str(relation.id), None)
+        managed_roles.pop(relation.id, None)
         self.state.app_peer_data.managed_roles = managed_roles
 
     def update_app_relation_data(self, relation: Relation) -> None:
@@ -765,6 +555,15 @@ class MongoManager(Object, AbstractManagerStatus[CharmState]):
         data_interface = DatabaseProviderData(self.model, relation.name)
         if not data_interface.fetch_relation_field(relation.id, "database"):
             return
+
+        if self.state.entities.is_group_entity_requested(relation):
+            role_name = self.state.app_peer_data.managed_roles.get(relation.id)
+            if not role_name:
+                logger.info(f"No managed role for {relation} yet, skipping.")
+                return
+            self.update_app_relation_data_for_entity(relation, role_name)
+            return
+
         username = data_interface.fetch_my_relation_field(relation.id, "username")
         password = data_interface.fetch_my_relation_field(relation.id, "password")
         if not username or not password:
@@ -820,34 +619,34 @@ class MongoManager(Object, AbstractManagerStatus[CharmState]):
             data_interface.set_tls_ca(relation.id, ext_tls_ca)
 
     def update_app_relation_data_for_entity(
-        self, relation: Relation, entity_name: str, config: MongoConfiguration
+        self, relation: Relation, entity_name: str, config: MongoConfiguration | None = None
     ) -> None:
-        """Updates the relation data for a GROUP entity created on our behalf.
-
-        Used by VM mongos: unlike `update_app_relation_data_for_config` (which shares mongos'
-        own router username/password), a GROUP entity's role was actually created by the
-        config-server (forwarded through the cluster relation - see `MongosOperator.
-        _forward_group_entity_request`), so there are no login credentials of our own to
-        share here, only the resolved entity (role) name.
-        """
+        """Confirms a GROUP entity's creation back to the requirer on `relation`."""
         data_interface = DatabaseProviderData(self.model, relation.name)
-        endpoints = data_interface.fetch_my_relation_field(relation.id, "endpoints") or ""
-        database = data_interface.fetch_my_relation_field(relation.id, "database")
-        existing_entity_name = data_interface.fetch_my_relation_field(relation.id, "entity-name")
 
+        existing_entity_name = data_interface.fetch_my_relation_field(relation.id, "entity-name")
         if existing_entity_name != entity_name:
             data_interface.set_entity_credentials(relation.id, entity_name=entity_name)
 
-        if config.hosts != set(endpoints.split(",")):
-            data_interface.set_endpoints(relation.id, ",".join(sorted(config.hosts)))
-
+        database = data_interface.fetch_my_relation_field(relation.id, "database")
         requested_database = data_interface.fetch_relation_field(relation.id, "database")
         if requested_database and requested_database != database:
             data_interface.set_database(relation.id, requested_database)
 
+        if config is None and self.state.is_role(MongoDBRoles.CONFIG_SERVER):
+            return
+
+        hosts = config.hosts if config is not None else self.state.hosts_for(relation)
+        endpoints = data_interface.fetch_my_relation_field(relation.id, "endpoints") or ""
+        if hosts != set(endpoints.split(",")):
+            data_interface.set_endpoints(relation.id, ",".join(sorted(hosts)))
+
         if ext_tls_ca := self.state.tls.get_secret(internal=False, label_name=SECRET_CA_LABEL):
             data_interface.set_tls(relation.id, "True")
             data_interface.set_tls_ca(relation.id, ext_tls_ca)
+
+        if config is None and not self.state.is_role(MongoDBRoles.MONGOS):
+            data_interface.set_replset(relation.id, self.state.app_peer_data.replica_set)
 
     def get_config(
         self,

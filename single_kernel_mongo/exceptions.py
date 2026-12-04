@@ -138,21 +138,28 @@ class DatabaseRequestedHasNotRunYetError(Exception):
     """Raised when the database event has not run yet."""
 
 
-class RoleNameConflictError(Exception):
-    """Raised when a GROUP entity's requested role name is reserved or already claimed.
-
-    Unlike `DatabaseRequestedHasNotRunYetError`, this isn't transient: it won't resolve by
-    retrying, only by the client picking a different name or the conflicting relation going
-    away.
-    """
+class EntityError(Exception):
+    """Base class for GROUP/USER entity request validation errors."""
 
 
-class InvalidEntityPermissionsError(Exception):
-    """Raised when a GROUP entity's `entity-permissions` field can't be parsed/applied.
+class RoleNameConflictError(EntityError):
+    """Raised when a GROUP entity's requested role name is reserved or already claimed."""
 
-    Not transient, same reasoning as `RoleNameConflictError`: retrying won't help, only the
-    client fixing its `entity-permissions` value will.
-    """
+
+class RoleNameChangedError(EntityError):
+    """Raised when a GROUP entity's requested name changes after the role was created."""
+
+
+class InvalidEntityPermissionsError(EntityError):
+    """Raised when a GROUP entity's `entity-permissions` field can't be parsed/applied."""
+
+
+class InvalidEntityNameError(EntityError):
+    """Raised when the requested GROUP entity's name can't be validated."""
+
+
+class InvalidEntityRolesError(EntityError):
+    """Raised when a GROUP entity's `extra-group-roles` contains an unrecognized value."""
 
 
 class ShardAuthError(Exception):

@@ -16,6 +16,15 @@ from enum import Enum
 
 from data_platform_helpers.advanced_statuses.models import StatusObject
 
+from single_kernel_mongo.exceptions import (
+    EntityError,
+    InvalidEntityNameError,
+    InvalidEntityPermissionsError,
+    InvalidEntityRolesError,
+    RoleNameChangedError,
+    RoleNameConflictError,
+)
+
 
 class MongoDBStatuses(Enum):
     """MongoDB related statuses."""
@@ -249,27 +258,76 @@ class CharmStatuses(Enum):
         action="Run `juju trust --scope=cluster <application-name>`.",
         running="async",
     )
+
+
+class EntityStatuses(Enum):
+    """Entity related statuses."""
+
     UNSUPPORTED_ENTITY_TYPE = StatusObject(
         status="blocked",
         message="Requested entity-type USER is not supported, only GROUP is.",
         short_message="Unsupported entity-type.",
         check="Relation validation.",
-        action="Remove the relation, or request entity-type=GROUP (or no entity-type) instead.",
+        action="Remove the relation and create a new one with entity-type=GROUP (or no entity-type) instead.",
     )
-    ENTITY_NAME_UNAVAILABLE = StatusObject(
+    ENTITY_TYPE_ADDED_LATE = StatusObject(
+        status="blocked",
+        message="entity-type was set after this relation was already established as a plain user.",
+        short_message="entity-type added too late.",
+        check="Relation validation.",
+        action="Remove the relation and create a new one with entity-type set from the start.",
+    )
+    ENTITY_NAME_CONFLICT = StatusObject(
         status="blocked",
         message="Requested GROUP entity name is reserved or already in use by another relation.",
-        short_message="Entity name unavailable.",
+        short_message="Entity name conflict.",
         check="Relation validation.",
-        action="Remove the relation, or request a different (unused, non-reserved) entity name.",
+        action="Remove the relation and create a new one with a different (unused, non-reserved) entity name.",
     )
     INVALID_ENTITY_PERMISSIONS = StatusObject(
         status="blocked",
         message="Requested entity-permissions could not be parsed or applied.",
         short_message="Invalid entity-permissions.",
         check="Relation validation.",
-        action="Fix the entity-permissions value (see unit logs for details) and re-run.",
+        action="Fix the entity-permissions value. See unit logs for details.",
     )
+    INVALID_ENTITY_NAME = StatusObject(
+        status="blocked",
+        message="Requested GROUP entity's secret content doesn't have a valid entity-name.",
+        short_message="Invalid entity-name.",
+        check="Relation validation.",
+        action="Fix the requested entity's secret content. See unit logs for details.",
+    )
+    INVALID_ENTITY_ROLES = StatusObject(
+        status="blocked",
+        message="Requested extra-group-roles contains an unsupported role name.",
+        short_message="Invalid extra-group-roles.",
+        check="Relation validation.",
+        action="Fix the extra-group-roles value. See unit logs for details.",
+    )
+    ROLE_NAME_CHANGED = StatusObject(
+        status="blocked",
+        message="Requested GROUP entity name changed after the role was already created.",
+        short_message="Entity name changed.",
+        check="Relation validation.",
+        action="Remove the relation and create a new one if you need a different entity name.",
+    )
+
+    @staticmethod
+    def _entity_error_statuses() -> dict[type[EntityError], "EntityStatuses"]:
+        """Maps each `EntityError` subclass to the status it should produce."""
+        return {
+            RoleNameConflictError: EntityStatuses.ENTITY_NAME_CONFLICT,
+            RoleNameChangedError: EntityStatuses.ROLE_NAME_CHANGED,
+            InvalidEntityPermissionsError: EntityStatuses.INVALID_ENTITY_PERMISSIONS,
+            InvalidEntityNameError: EntityStatuses.INVALID_ENTITY_NAME,
+            InvalidEntityRolesError: EntityStatuses.INVALID_ENTITY_ROLES,
+        }
+
+    @staticmethod
+    def status_for_entity_error(error: EntityError) -> StatusObject:
+        """Returns the status to set for a caught `EntityError` (or one of its subclasses)."""
+        return EntityStatuses._entity_error_statuses()[type(error)].value
 
 
 class TLSStatuses(Enum):

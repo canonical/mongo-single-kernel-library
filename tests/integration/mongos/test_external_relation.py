@@ -2,12 +2,15 @@
 # Copyright 2025 Canonical Ltd.
 # See LICENSE file for licensing details.
 
+import json
+
 import jubilant
 import pytest
 
 from single_kernel_mongo.config.statuses import MongosStatuses
 from tests.integration.helpers.constants import (
     BASE,
+    CHARMED_OPERATOR_USERNAME,
     CLUSTER_REL_NAME,
     CONFIG_SERVER_APP_NAME,
     CONFIG_SERVER_REL_NAME,
@@ -16,6 +19,8 @@ from tests.integration.helpers.constants import (
     MONGOS_APP_NAME,
     SHARD_ONE_APP_NAME,
     SHARD_REL_NAME,
+    TEST_DB_NAME,
+    TEST_GROUP_ROLE_NAME,
     TIMEOUT,
 )
 from tests.integration.helpers.jubilant_common import (
@@ -23,11 +28,19 @@ from tests.integration.helpers.jubilant_common import (
     ensure_app_number_units,
     find_leader,
     get_connection_string,
+    get_ip_from_unit,
+    get_password,
+    mongos_uri,
 )
 from tests.integration.helpers.jubilant_mongos import (
     generate_mongos_uri,
     get_k8s_public_ip,
     is_mongos_running,
+)
+from tests.integration.helpers.jubilant_relations import (
+    create_mongodb_group_role,
+    get_mongo_role_info,
+    group_role_integrator_app_name,
 )
 from tests.integration.helpers.status_helpers import (
     are_agents_idle,
@@ -223,3 +236,115 @@ def test_ip_change_after_scale_down(juju: jubilant.Juju):
     assert (
         first_mongos_host_public_address not in uri_from_secret
     ), "old host is still present in URI"
+
+
+def _mongos_operator_uri(juju: jubilant.Juju, substrate: Substrate) -> str:
+    """Builds an admin-capable URI against mongos, using the cluster's operator user.
+
+    Used to run privileged commands that the regular data-integrator client
+    isn't granted access to.
+    """
+    operator_password = get_password(
+        juju, app_name=CONFIG_SERVER_APP_NAME, username=CHARMED_OPERATOR_USERNAME
+    )
+    _, mongos_unit_status = find_leader(juju, MONGOS_APP_NAME)
+    mongos_host = get_ip_from_unit(substrate, mongos_unit_status)
+    return mongos_uri(
+        username=CHARMED_OPERATOR_USERNAME,
+        password=operator_password,
+        ip_addresses=[mongos_host],
+    )
+
+
+def test_group_entity_role_is_created(juju: jubilant.Juju, substrate: Substrate) -> None:
+    """Check that a GROUP entity request via data-integrator creates the expected MongoDB role."""
+    create_mongodb_group_role(juju, MONGOS_APP_NAME, TEST_GROUP_ROLE_NAME, db=TEST_DB_NAME)
+
+    uri = _mongos_operator_uri(juju, substrate)
+    role = get_mongo_role_info(
+        juju, substrate, MONGOS_APP_NAME, uri, TEST_GROUP_ROLE_NAME, container_name="mongos"
+    )
+
+    assert role, f"Role {TEST_GROUP_ROLE_NAME} was not created."
+    assert role.get("privileges", []) == [], "Unexpected privileges on the GROUP role."
+
+    granted_roles = {(r["role"], r["db"]) for r in role.get("roles", [])}
+    assert granted_roles == {
+        ("readWrite", TEST_DB_NAME),
+        ("enableSharding", TEST_DB_NAME),
+    }, f"Unexpected roles granted to {TEST_GROUP_ROLE_NAME}: {role.get('roles')}"
+
+
+def test_group_entity_role_permissions_changed_updates_role(
+    juju: jubilant.Juju, substrate: Substrate
+) -> None:
+    """Check that changing entity-permissions on an established GROUP relation updates the role.
+
+    This exercises the `database_entity_permissions_changed` event: data-integrator re-syncs
+    `entity-permissions` into the relation data of the already-established GROUP relation, and
+    the provider is expected to reconcile the role's privileges to match (via updateRole),
+    without touching the roles granted by extra-group-roles.
+    """
+    integrator_app = group_role_integrator_app_name(TEST_GROUP_ROLE_NAME)
+    collection = "testcollection"
+
+    entity_permissions = json.dumps(
+        [
+            {
+                "resource_name": f"{TEST_DB_NAME}.{collection}",
+                "resource_type": "collection",
+                "privileges": ["find", "insert"],
+            }
+        ]
+    )
+    juju.config(integrator_app, {"entity-permissions": entity_permissions})
+    juju.wait(
+        lambda status: are_apps_active_and_agents_idle(
+            status, integrator_app, MONGOS_APP_NAME, idle_period=20
+        ),
+        timeout=TIMEOUT,
+    )
+
+    uri = _mongos_operator_uri(juju, substrate)
+    role = get_mongo_role_info(
+        juju, substrate, MONGOS_APP_NAME, uri, TEST_GROUP_ROLE_NAME, container_name="mongos"
+    )
+
+    assert role, f"Role {TEST_GROUP_ROLE_NAME} does not exist."
+
+    privileges = role.get("privileges", [])
+    assert len(privileges) == 1, f"Unexpected privileges on {TEST_GROUP_ROLE_NAME}: {privileges}"
+    resource = privileges[0].get("resource", {})
+    assert resource.get("db") == TEST_DB_NAME, f"Unexpected privilege resource: {resource}"
+    assert resource.get("collection") == collection, f"Unexpected privilege resource: {resource}"
+    assert set(privileges[0].get("actions", [])) == {
+        "find",
+        "insert",
+    }, f"Unexpected privilege actions: {privileges[0].get('actions')}"
+
+    # extra-group-roles wasn't touched, so the granted roles should be unaffected.
+    granted_roles = {(r["role"], r["db"]) for r in role.get("roles", [])}
+    assert granted_roles == {
+        ("readWrite", TEST_DB_NAME),
+        ("enableSharding", TEST_DB_NAME),
+    }, f"Unexpected roles granted to {TEST_GROUP_ROLE_NAME}: {role.get('roles')}"
+
+
+def test_group_entity_role_is_removed_on_relation_removal(
+    juju: jubilant.Juju, substrate: Substrate
+) -> None:
+    """Check that removing the GROUP entity relation drops the MongoDB role."""
+    integrator_app = group_role_integrator_app_name(TEST_GROUP_ROLE_NAME)
+
+    juju.remove_relation(integrator_app, MONGOS_APP_NAME)
+    juju.wait(
+        lambda status: are_apps_active_and_agents_idle(status, MONGOS_APP_NAME, idle_period=20),
+        timeout=TIMEOUT,
+    )
+
+    uri = _mongos_operator_uri(juju, substrate)
+    role = get_mongo_role_info(
+        juju, substrate, MONGOS_APP_NAME, uri, TEST_GROUP_ROLE_NAME, container_name="mongos"
+    )
+
+    assert role is None, f"Role {TEST_GROUP_ROLE_NAME} still exists after relation removal."

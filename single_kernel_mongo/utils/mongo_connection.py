@@ -217,15 +217,16 @@ class MongoConnection:
                 inherit privileges from `roles` (e.g. for a GROUP entity role with no
                 `entity-permissions` of its own).
             roles: List of roles from which this role inherits privileges.
+
+        Raises:
+            OperationFailure
         """
         if roles is None:
             roles = []
         if privileges is None:
             privileges = []
         try:
-            self.client.admin.command(
-                "createRole", role_name, privileges=privileges, roles=roles
-            )
+            self.client.admin.command("createRole", role_name, privileges=privileges, roles=roles)
         except OperationFailure as e:
             if e.code == MongoErrorCodes.ROLE_ALREADY_EXISTS:
                 logger.info("Role already exists")
@@ -233,32 +234,26 @@ class MongoConnection:
             logger.error("Cannot add role. error=%r", e)
             raise
 
-    def drop_role(self, role_name: str) -> None:
-        """Drop role."""
-        self.client.admin.command("dropRole", role_name)
-
     def update_role(
         self, role_name: str, privileges: list[dict] | None = None, roles: list | None = None
     ) -> None:
         """Updates an existing role's privileges/roles.
 
-        Unlike `create_role`, this is used to re-apply a role's desired `privileges`/`roles`
-        after creation (e.g. when a GROUP entity's `entity-permissions` changes). MongoDB's
-        `updateRole` command replaces the provided fields wholesale rather than merging them,
-        which matches `entity-permissions`/`extra-group-roles`: both are always the full
-        desired state, not an incremental grant/revoke, so we always pass both explicitly
-        (even if empty) to ensure anything removed is actually revoked too.
+        Meant to be used when a GROUP `entity-permissions` change is detected. MongoDB's
+        `updateRole` command replaces the provided fields rather than merging them.
 
         Raises:
-            OperationFailure: e.g. if `role_name` doesn't actually exist (`RoleNotFound`).
+            OperationFailure
         """
         if roles is None:
             roles = []
         if privileges is None:
             privileges = []
-        self.client.admin.command(
-            "updateRole", role_name, privileges=privileges, roles=roles
-        )
+        self.client.admin.command("updateRole", role_name, privileges=privileges, roles=roles)
+
+    def drop_role(self, role_name: str) -> None:
+        """Drop role."""
+        self.client.admin.command("dropRole", role_name)
 
     def set_replicaset_election_priority(
         self, priority: int | float, ignore_member: str | None = None

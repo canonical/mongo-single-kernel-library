@@ -2,6 +2,7 @@
 # Copyright 2024 Canonical Ltd.
 # See LICENSE file for licensing details.
 
+import json
 import time
 
 import jubilant
@@ -9,10 +10,13 @@ from tenacity import RetryError
 
 from tests.integration.helpers.constants import (
     APPLICATION_APP_NAME,
+    CHARMED_OPERATOR_USERNAME,
     DEPLOYMENT_TIMEOUT,
     FIRST_DATABASE_RELATION_NAME,
     MEDIAN_REELECTION_TIME,
     SECOND_DATABASE_RELATION_NAME,
+    TEST_DB_NAME,
+    TEST_GROUP_ROLE_NAME,
     TIMEOUT,
 )
 from tests.integration.helpers.continuous_writes_helpers import replica_set_primary
@@ -24,10 +28,16 @@ from tests.integration.helpers.jubilant_common import (
     get_application_relation_data,
     get_connection_string,
     get_mongodb_hostname_for_unit,
+    get_mongodb_hostnames_for_app,
+    get_password,
     get_relation_id_for,
+    replica_set_uri,
 )
 from tests.integration.helpers.jubilant_relations import (
     assert_created_user_can_connect,
+    create_mongodb_group_role,
+    get_mongo_role_info,
+    group_role_integrator_app_name,
     verify_application_data,
 )
 from tests.integration.helpers.status_helpers import are_apps_active_and_agents_idle
@@ -466,3 +476,121 @@ def test_removed_relation_no_longer_has_access(juju: jubilant.Juju, substrate: S
         username=USER_CREATED_FROM_APP1,
         password=PW_CREATED_FROM_APP1,
     )
+
+
+def _mongodb_operator_uri(juju: jubilant.Juju, substrate: Substrate, app_name: str) -> str:
+    """Builds an admin-capable URI against app_name, using the cluster's operator user.
+
+    Used to run privileged commands (e.g. rolesInfo) that a regular data-integrator client
+    isn't granted access to.
+    """
+    operator_password = get_password(juju, app_name=app_name, username=CHARMED_OPERATOR_USERNAME)
+    hosts = get_mongodb_hostnames_for_app(juju, substrate, app_name)
+    return replica_set_uri(
+        username=CHARMED_OPERATOR_USERNAME,
+        password=operator_password,
+        ip_addresses=list(hosts),
+        replica_set=app_name,
+    )
+
+
+def test_group_entity_role_is_created(juju: jubilant.Juju, substrate: Substrate) -> None:
+    """Check that a GROUP entity request via data-integrator creates the expected MongoDB role.
+
+    Unlike the equivalent tests in tests/integration/mongos/test_external_relation.py, this
+    exercises the direct client-relation path (MongoManager.reconcile_client_access called
+    directly by the mongodb/mongodb-k8s charm, with no mongos involved).
+    """
+    app_name = existing_app(juju, test_deployments=[ANOTHER_DATABASE_APP_NAME])
+    assert app_name
+
+    create_mongodb_group_role(juju, app_name, TEST_GROUP_ROLE_NAME, db=TEST_DB_NAME)
+
+    uri = _mongodb_operator_uri(juju, substrate, app_name)
+    role = get_mongo_role_info(juju, substrate, app_name, uri, TEST_GROUP_ROLE_NAME)
+
+    assert role, f"Role {TEST_GROUP_ROLE_NAME} was not created."
+    assert role.get("privileges", []) == [], "Unexpected privileges on the GROUP role."
+
+    granted_roles = {(r["role"], r["db"]) for r in role.get("roles", [])}
+    assert granted_roles == {
+        ("readWrite", TEST_DB_NAME),
+        ("enableSharding", TEST_DB_NAME),
+    }, f"Unexpected roles granted to {TEST_GROUP_ROLE_NAME}: {role.get('roles')}"
+
+
+def test_group_entity_role_permissions_changed_updates_role(
+    juju: jubilant.Juju, substrate: Substrate
+) -> None:
+    """Check that changing entity-permissions on an established GROUP relation updates the role.
+
+    This exercises the `database_entity_permissions_changed` event: data-integrator re-syncs
+    `entity-permissions` into the relation data of the already-established GROUP relation, and
+    the provider is expected to reconcile the role's privileges to match (via updateRole),
+    without touching the roles granted by extra-group-roles.
+    """
+    app_name = existing_app(juju, test_deployments=[ANOTHER_DATABASE_APP_NAME])
+    assert app_name
+
+    integrator_app = group_role_integrator_app_name(TEST_GROUP_ROLE_NAME)
+    collection = "testcollection"
+
+    entity_permissions = json.dumps(
+        [
+            {
+                "resource_name": f"{TEST_DB_NAME}.{collection}",
+                "resource_type": "collection",
+                "privileges": ["find", "insert"],
+            }
+        ]
+    )
+    juju.config(integrator_app, {"entity-permissions": entity_permissions})
+    juju.wait(
+        lambda status: are_apps_active_and_agents_idle(
+            status, integrator_app, app_name, idle_period=20
+        ),
+        timeout=TIMEOUT,
+    )
+
+    uri = _mongodb_operator_uri(juju, substrate, app_name)
+    role = get_mongo_role_info(juju, substrate, app_name, uri, TEST_GROUP_ROLE_NAME)
+
+    assert role, f"Role {TEST_GROUP_ROLE_NAME} does not exist."
+
+    privileges = role.get("privileges", [])
+    assert len(privileges) == 1, f"Unexpected privileges on {TEST_GROUP_ROLE_NAME}: {privileges}"
+    resource = privileges[0].get("resource", {})
+    assert resource.get("db") == TEST_DB_NAME, f"Unexpected privilege resource: {resource}"
+    assert resource.get("collection") == collection, f"Unexpected privilege resource: {resource}"
+    assert set(privileges[0].get("actions", [])) == {
+        "find",
+        "insert",
+    }, f"Unexpected privilege actions: {privileges[0].get('actions')}"
+
+    # extra-group-roles wasn't touched, so the granted roles should be unaffected.
+    granted_roles = {(r["role"], r["db"]) for r in role.get("roles", [])}
+    assert granted_roles == {
+        ("readWrite", TEST_DB_NAME),
+        ("enableSharding", TEST_DB_NAME),
+    }, f"Unexpected roles granted to {TEST_GROUP_ROLE_NAME}: {role.get('roles')}"
+
+
+def test_group_entity_role_is_removed_on_relation_removal(
+    juju: jubilant.Juju, substrate: Substrate
+) -> None:
+    """Check that removing the GROUP entity relation drops the MongoDB role."""
+    app_name = existing_app(juju, test_deployments=[ANOTHER_DATABASE_APP_NAME])
+    assert app_name
+
+    integrator_app = group_role_integrator_app_name(TEST_GROUP_ROLE_NAME)
+
+    juju.remove_relation(integrator_app, app_name)
+    juju.wait(
+        lambda status: are_apps_active_and_agents_idle(status, app_name, idle_period=20),
+        timeout=TIMEOUT,
+    )
+
+    uri = _mongodb_operator_uri(juju, substrate, app_name)
+    role = get_mongo_role_info(juju, substrate, app_name, uri, TEST_GROUP_ROLE_NAME)
+
+    assert role is None, f"Role {TEST_GROUP_ROLE_NAME} still exists after relation removal."

@@ -66,6 +66,7 @@ from single_kernel_mongo.state.config_server_state import (
     AppShardingComponentState,
     UnitShardingComponentState,
 )
+from single_kernel_mongo.state.entity_state import EntityState
 from single_kernel_mongo.state.ldap_state import LdapState
 from single_kernel_mongo.state.tls_state import TLSState
 from single_kernel_mongo.state.unit_peer_state import (
@@ -423,6 +424,11 @@ class CharmState(Object, AbstractStatusesState):
             client_relation=self.client_tls_relation,
             secrets=self.secrets,
         )
+
+    @property
+    def entities(self) -> EntityState:
+        """GROUP/USER entity request lookups for an arbitrary client/cluster relation."""
+        return EntityState(self.model)
 
     @property
     def ldap(self) -> LdapState:

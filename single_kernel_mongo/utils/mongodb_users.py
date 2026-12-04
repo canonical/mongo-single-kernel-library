@@ -188,17 +188,11 @@ InternalUsers = (
     CharmedLogRotateUser,
 )
 
-# Custom roles created directly by the charm for its own internal users (see `InternalUsers`
-# above / `_initialise_user`). A relation's requested GROUP entity must never reuse one of
-# these names.
-CHARM_MANAGED_ROLES = frozenset(
-    {user.mongodb_role for user in InternalUsers if user.mongodb_role}
-)
+# Custom roles created directly by the charm for its own internal users
+CHARM_MANAGED_ROLES = frozenset({user.mongodb_role for user in InternalUsers if user.mongodb_role})
 
 # MongoDB's own built-in roles (https://www.mongodb.com/docs/manual/reference/built-in-roles/).
-# MongoDB implicitly defines these in every database already, so a custom role must never
-# reuse one of these names: `createRole` would either collide with or confusingly shadow the
-# built-in role of the same name.
+# A custom role must never use one of these names to avoid collision or shadowing.
 MONGODB_BUILTIN_ROLES = frozenset(
     {
         "read",

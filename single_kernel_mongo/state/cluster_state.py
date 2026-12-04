@@ -124,9 +124,7 @@ class ClusterState(AbstractRelationState[Data]):
     def requested_entity_secret(self) -> str | None:
         """Return the id of the (mongos-owned) secret carrying the requested entity's name.
 
-        Unlike the original `requested-entity-secret` shared by the actual client (e.g.
-        data-integrator), this one is minted and granted by mongos itself to the config-server,
-        since the config-server has no access to the original client-owned secret.
+        The config-server would not have access to the original client-owned secret.
         """
         return self.relation_data.get(ClusterStateKeys.REQUESTED_ENTITY_SECRET.value, None)
 
