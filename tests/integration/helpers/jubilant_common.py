@@ -26,7 +26,6 @@ from tenacity import RetryError, Retrying, wait_fixed
 from tenacity.stop import stop_after_delay
 
 from tests.integration.helpers.constants import (
-    BASE,
     CHARMED_OPERATOR_USERNAME,
     DEFAULT_DATABASE_NAME,
     DEPLOYMENT_TIMEOUT,
@@ -36,6 +35,7 @@ from tests.integration.helpers.constants import (
     MONGODB_ROCK_CONF_DIR,
     MONGODB_SNAP_CONF_DIR,
     MONGOS_PORT,
+    NOBLE_BASE,
     TEST_DOCUMENTS,
     TIMEOUT,
 )
@@ -83,6 +83,11 @@ def mongodb_log_path(substrate: Substrate) -> str:
 def mongodb_config_path(substrate: Substrate) -> str:
     """Return the path to the mongod configuration file."""
     return f"{mongodb_base_path(substrate)}/mongod.conf"
+
+
+def mongos_config_path(substrate: Substrate) -> str:
+    """Return the path to the Mongos configuration file."""
+    return f"{mongodb_base_path(substrate)}/mongos.conf"
 
 
 def external_cert_path(substrate: Substrate):
@@ -156,7 +161,7 @@ def deploy_charm(
     if revision is not None:
         channel = channel or "8/beta"
     if substrate == Substrate.k8s:
-        base = base or BASE
+        base = base or NOBLE_BASE
         juju.deploy(
             charm,
             app=app_name,
@@ -395,8 +400,10 @@ def unit_has_file(
     filename: str,
     container: str = "mongod",
 ) -> bool:
-    files = run_command_on_server(juju, substrate, unit_name, f"ls {dir_path}", container=container)
-    return filename in files
+    """Check whether `filename` exists as a regular file in `dir_path` on the unit."""
+    command = f"test -f {dir_path}/{filename} && echo exists || echo missing"
+    stdout = run_command_on_server(juju, substrate, unit_name, command, container=container)
+    return stdout.strip() == "exists"
 
 
 def read_remote_file(
@@ -735,7 +742,7 @@ def deploy_application(
         charm=application_path,
         app=app_name,
         num_units=1,
-        base=BASE,
+        base=NOBLE_BASE,
         constraints=constraints,
         config={"database-name": database_name},
         bind=bind,

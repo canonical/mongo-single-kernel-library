@@ -9,6 +9,7 @@ import jubilant
 
 from tests.integration.helpers.constants import (
     CHARMED_OPERATOR_USERNAME,
+    JAMMY_BASE,
     MONGOD_PORT,
     MONGOS_PORT,
     TIMEOUT,
@@ -36,6 +37,8 @@ LDAP_UTILS_APP_NAME = "glauth-utils"
 TRAEFIK_CHARM = "traefik-k8s"
 LDAP_OFFER = "ldap-integration"
 LDAP_CERT_OFFER = "ldap-cert-integration"
+ENDPOINT_LDAP = "ldap"
+ENDPOINT_LDAP_CERT = "send-ca-cert"
 
 logger = logging.getLogger(__name__)
 
@@ -71,7 +74,7 @@ def deploy_glauth(juju_k8s_model: jubilant.Juju) -> None:
         POSTGRESQL_K8S,
         channel="14/stable",
         trust=True,
-        base="ubuntu@22.04",
+        base=JAMMY_BASE,
         config={"profile": "testing"},
     )
     juju_k8s_model.deploy(
@@ -109,8 +112,8 @@ def deploy_glauth(juju_k8s_model: jubilant.Juju) -> None:
     )
 
     logger.info(msg="Setup cross-model offers")
-    juju_k8s_model.offer(app=LDAP_APP_NAME, endpoint="ldap", name=LDAP_OFFER)
-    juju_k8s_model.offer(app=LDAP_APP_NAME, endpoint="send-ca-cert", name=LDAP_CERT_OFFER)
+    juju_k8s_model.offer(app=LDAP_APP_NAME, endpoint=ENDPOINT_LDAP, name=LDAP_OFFER)
+    juju_k8s_model.offer(app=LDAP_APP_NAME, endpoint=ENDPOINT_LDAP_CERT, name=LDAP_CERT_OFFER)
 
 
 def consume_glauth_offers(juju: jubilant.Juju, juju_k8s_model: jubilant.Juju):

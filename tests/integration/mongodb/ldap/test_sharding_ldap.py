@@ -37,8 +37,6 @@ from tests.integration.helpers.status_helpers import (
 from tests.integration.helpers.types import Substrate
 
 TIMEOUT = 15 * 60
-ENDPOINT_LDAP = "ldap"
-ENDPOINT_LDAP_CERT = "send-ca-cert"
 
 logger = logging.getLogger(__name__)
 

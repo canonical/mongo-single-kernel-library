@@ -456,14 +456,14 @@ class MongoConfigManager(FileBasedConfigManager, ABC):
         """The OAuth parameters for this workload."""
         ...
 
-    def _build_oauth_parameters(self, issuer: str | None) -> dict[str, Any]:
+    def _build_oauth_parameters(self, issuer: str | None, client_id: str | None) -> dict[str, Any]:
         """Build OIDC settings for the single supported identity provider."""
-        if not issuer:
+        if not issuer or not client_id:
             return {}
 
         provider = {
             "issuer": issuer,
-            "audience": "mongodb",  # TODO: use the client ID
+            "audience": client_id,
             "authNamePrefix": "oauth",
             "principalName": "sub",
             "useAuthorizationClaim": True,
@@ -476,7 +476,7 @@ class MongoConfigManager(FileBasedConfigManager, ABC):
             provider["serverCAFile"] = str(ca_file)
 
         return {
-            "security": {"authorization": "enabled"},
+            **({"security": {"authorization": "enabled"}} if self.auth else {}),
             "setParameter": {
                 "authenticationMechanisms": "SCRAM-SHA-256,MONGODB-OIDC",
                 "oidcIdentityProviders": json.dumps([provider]),
@@ -759,7 +759,9 @@ class MongoDBConfigManager(MongoConfigManager):
         """
         if self.state.app_peer_data.role != MongoDBRoles.REPLICATION:
             return {}
-        return self._build_oauth_parameters(self.state.app_peer_data.oauth_issuer)
+        return self._build_oauth_parameters(
+            self.state.app_peer_data.oauth_issuer, self.state.app_peer_data.oauth_client_id
+        )
 
     @override
     def build_config(self) -> dict[str, Any]:
@@ -792,7 +794,9 @@ class MongosConfigManager(MongoConfigManager):
     @override
     def oauth_parameters(self) -> dict[str, Any]:
         """Render OIDC settings from the config server's cluster relation."""
-        return self._build_oauth_parameters(self.state.cluster.oauth_issuer)
+        return self._build_oauth_parameters(
+            self.state.cluster.oauth_issuer, self.state.cluster.oauth_client_id
+        )
 
     @property
     def config_server_db_parameter(self) -> dict[str, Any]:

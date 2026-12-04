@@ -15,7 +15,6 @@ from pymongo import MongoClient
 from pymongo.errors import ServerSelectionTimeoutError
 
 from tests.integration.helpers.constants import (
-    BASE,
     CLUSTER_REL_NAME,
     CONFIG_SERVER_APP_NAME,
     CONFIG_SERVER_REL_NAME,
@@ -25,6 +24,7 @@ from tests.integration.helpers.constants import (
     MONGOS_CLUSTER_COMPONENTS,
     MONGOS_PORT,
     MONGOS_SOCKET,
+    NOBLE_BASE,
     PING_CMD,
     SHARD_ONE_APP_NAME,
     SHARD_REL_NAME,
@@ -132,7 +132,7 @@ def deploy_cluster_components(
         mongos_client_application_path,
         app=MONGOS_CLIENT_APPLICATION,
         num_units=mongos_units,
-        base=BASE,
+        base=NOBLE_BASE,
     )
 
     apps_to_wait_for = [config_server_name, shard_one_name, MONGOS_CLIENT_APPLICATION]

@@ -13,7 +13,7 @@ import requests
 from jubilant.statustypes import UnitStatus
 
 from single_kernel_mongo.exceptions import ActionFailedError
-from tests.integration.helpers.constants import BASE
+from tests.integration.helpers.constants import NOBLE_BASE
 from tests.integration.helpers.jubilant_common import (
     fast_forward,
     find_leader,
@@ -134,7 +134,7 @@ def deploy_vault(juju: jubilant.Juju, substrate: Substrate, vault_charm_name: st
         vault_charm_name,
         num_units=1,
         channel=VAULT_CHANNEL,  # TODO: keep track of this after newer versions.
-        base=BASE,
+        base=NOBLE_BASE,
     )
     with fast_forward(juju, update_interval=FAST_INTERVAL):
         juju.wait(

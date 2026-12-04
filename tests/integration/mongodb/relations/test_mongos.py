@@ -9,12 +9,12 @@ from pymongo.errors import OperationFailure
 from tenacity import Retrying, stop_after_delay, wait_fixed
 
 from tests.integration.helpers.constants import (
-    BASE,
     CLUSTER_REL_NAME,
     CONFIG_SERVER_APP_NAME,
     CONFIG_SERVER_REL_NAME,
     DATA_INTEGRATOR_APP_NAME,
     MONGOS_APP_NAME,
+    NOBLE_BASE,
     SHARD_ONE_APP_NAME,
     SHARD_REL_NAME,
     TIMEOUT,
@@ -72,7 +72,7 @@ def test_build_and_deploy(
     juju.deploy(
         DATA_INTEGRATOR_APP_NAME,
         channel="latest/stable",
-        base=BASE,
+        base=NOBLE_BASE,
         config={"extra-user-roles": "admin", "database-name": "test-database"},
     )
 
