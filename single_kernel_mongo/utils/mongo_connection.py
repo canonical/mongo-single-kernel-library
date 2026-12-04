@@ -205,24 +205,55 @@ class MongoConnection:
         """Drop user."""
         self.client.admin.command("dropUser", username)
 
-    def create_role(self, role_name: str, privileges: dict, roles: list | None = None) -> None:
+    def create_role(
+        self, role_name: str, privileges: list[dict] | None = None, roles: list | None = None
+    ) -> None:
         """Creates a new role.
 
         Args:
             role_name: name of the role to be added.
-            privileges: privileges to be associated with the role.
+            privileges: list of privilege documents (each with a `resource` and `actions`
+                field) to be associated with the role. Omit/empty when the role should only
+                inherit privileges from `roles` (e.g. for a GROUP entity role with no
+                `entity-permissions` of its own).
             roles: List of roles from which this role inherits privileges.
+
+        Raises:
+            OperationFailure
         """
         if roles is None:
             roles = []
+        if privileges is None:
+            privileges = []
         try:
-            self.client.admin.command("createRole", role_name, privileges=[privileges], roles=roles)
+            self.client.admin.command("createRole", role_name, privileges=privileges, roles=roles)
         except OperationFailure as e:
             if e.code == MongoErrorCodes.ROLE_ALREADY_EXISTS:
                 logger.info("Role already exists")
                 return
             logger.error("Cannot add role. error=%r", e)
             raise
+
+    def update_role(
+        self, role_name: str, privileges: list[dict] | None = None, roles: list | None = None
+    ) -> None:
+        """Updates an existing role's privileges/roles.
+
+        Meant to be used when a GROUP `entity-permissions` change is detected. MongoDB's
+        `updateRole` command replaces the provided fields rather than merging them.
+
+        Raises:
+            OperationFailure
+        """
+        if roles is None:
+            roles = []
+        if privileges is None:
+            privileges = []
+        self.client.admin.command("updateRole", role_name, privileges=privileges, roles=roles)
+
+    def drop_role(self, role_name: str) -> None:
+        """Drop role."""
+        self.client.admin.command("dropRole", role_name)
 
     def set_replicaset_election_priority(
         self, priority: int | float, ignore_member: str | None = None
@@ -373,6 +404,11 @@ class MongoConnection:
         assert re.match(r"^relation-\d+$", username)  # Ensure we get only relation users.
         users_info = self.client.admin.command({"usersInfo": username})
         return users_info["users"] != []
+
+    def role_exists(self, role_name: str) -> bool:
+        """Checks if a specific role exists."""
+        roles_info = self.client.admin.command({"rolesInfo": role_name})
+        return roles_info["roles"] != []
 
     def primary(self, status: dict[str, Any] | None = None) -> str:
         """Returns the primary replica host."""

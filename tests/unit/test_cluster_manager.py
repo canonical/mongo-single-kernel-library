@@ -122,7 +122,7 @@ def test_share_secret_to_mongos(
     harness.charm.operator.state.app_peer_data.oauth_issuer = "https://issuer.example"
 
     mocked_reconcile = mocker.patch(
-        "single_kernel_mongo.managers.mongo.MongoManager.reconcile_mongo_users_and_dbs"
+        "single_kernel_mongo.managers.mongo.MongoManager.reconcile_client_access"
     )
 
     rel_id = harness.add_relation(RelationNames.CLUSTER.value, "mongos")
@@ -153,7 +153,7 @@ def test_share_secret_to_mongos_also_shares_ldap_config(
     harness.charm.operator.state.unit_peer_data.cluster_address = mongodb_hostname
 
     mocked_reconcile = mocker.patch(
-        "single_kernel_mongo.managers.mongo.MongoManager.reconcile_mongo_users_and_dbs"
+        "single_kernel_mongo.managers.mongo.MongoManager.reconcile_client_access"
     )
     mocker.patch(
         "single_kernel_mongo.managers.mongodb_operator.MongoDBOperator.async_restart_charm_services"
@@ -194,7 +194,7 @@ def test_cleanup_users(harness: Harness[MongoTestCharm], mocker):
     harness.charm.operator.state.app_peer_data.role = MongoDBRoles.CONFIG_SERVER
 
     mocked_reconcile = mocker.patch(
-        "single_kernel_mongo.managers.mongo.MongoManager.reconcile_mongo_users_and_dbs"
+        "single_kernel_mongo.managers.mongo.MongoManager.remove_client_access"
     )
 
     rel_id = harness.add_relation(RelationNames.CLUSTER.value, "mongos")
@@ -206,7 +206,7 @@ def test_cleanup_users(harness: Harness[MongoTestCharm], mocker):
 
     manager.cleanup_users(relation)
 
-    mocked_reconcile.assert_called_with(relation, relation_departing=True)
+    mocked_reconcile.assert_called_with(relation)
 
 
 ###############
@@ -344,7 +344,7 @@ def test_cluster_requirer_update_mongos_and_restart(
 
     data = Path("tests/unit/data/mongos.conf").read_text().splitlines()
 
-    mocker.patch("single_kernel_mongo.managers.mongo.MongoManager.reconcile_mongo_users_and_dbs")
+    mocker.patch("single_kernel_mongo.managers.mongo.MongoManager.reconcile_client_access")
 
     mocker.patch(
         "single_kernel_mongo.core.vm_workload.VMWorkload.read",

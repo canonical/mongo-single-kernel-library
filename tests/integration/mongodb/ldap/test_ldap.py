@@ -22,11 +22,11 @@ from tests.integration.helpers.jubilant_ldap import (
     LDAP_OFFER,
     apply_ldif,
     consume_glauth_offers,
-    create_mongodb_user_roles,
     deploy_glauth,
     generate_mongodb_ldap_client,
     teardown_offers,
 )
+from tests.integration.helpers.jubilant_relations import create_mongodb_group_role
 from tests.integration.helpers.status_helpers import (
     are_agents_idle,
     are_apps_active_and_agents_idle,
@@ -62,7 +62,7 @@ def test_build_and_deploy(
         juju.config(
             app_name,
             {
-                "ldap-query-template": "dc=glauth,dc=com??sub?(&(objectClass=posixGroup)(uniqueMember={PROVIDED_USER}))",
+                "ldap-query-template": "dc=glauth,dc=com?ou?sub?(&(objectClass=posixGroup)(uniqueMember={PROVIDED_USER}))",
                 "ldap-user-to-dn-mapping": "",
             },
         )
@@ -76,7 +76,7 @@ def test_build_and_deploy(
             app_name=base_app_name,
             num_units=3,
             config={
-                "ldap-query-template": "dc=glauth,dc=com??sub?(&(objectClass=posixGroup)(uniqueMember={PROVIDED_USER}))"
+                "ldap-query-template": "dc=glauth,dc=com?ou?sub?(&(objectClass=posixGroup)(uniqueMember={PROVIDED_USER}))"
             },
         )
 
@@ -101,7 +101,7 @@ def test_build_and_deploy(
         successes=3,
     )
     # Create the roles on MongoDB
-    create_mongodb_user_roles(juju, substrate, app_name, "ou=superheroes,ou=users,dc=glauth,dc=com")
+    create_mongodb_group_role(juju, app_name, "superheroes")
 
 
 def test_integrate_ldap_only(juju: jubilant.Juju):
@@ -194,7 +194,7 @@ def test_ldap_user_to_dn_mapping(juju: jubilant.Juju, substrate: Substrate):
         app_name,
         {
             "ldap-user-to-dn-mapping": '[{"match": "([^@]+)@([^@]+)", "substitution": "cn={0},ou={1},ou=users,dc=glauth,dc=com"}]',
-            "ldap-query-template": "dc=glauth,dc=com??sub?(&(objectClass=posixGroup)(uniqueMember={USER}))",
+            "ldap-query-template": "dc=glauth,dc=com?ou?sub?(&(objectClass=posixGroup)(uniqueMember={USER}))",
         },
     )
 
@@ -227,7 +227,7 @@ def test_ldap_user_to_dn_mapping(juju: jubilant.Juju, substrate: Substrate):
         ), "Invalid userToDNMapping."
         assert (
             configuration["security"]["ldap"]["authz"].get("queryTemplate", "")
-            == "dc=glauth,dc=com??sub?(&(objectClass=posixGroup)(uniqueMember={USER}))"
+            == "dc=glauth,dc=com?ou?sub?(&(objectClass=posixGroup)(uniqueMember={USER}))"
         ), "Invalid ldap Query Template."
 
     uri = generate_mongodb_ldap_client(

@@ -114,6 +114,7 @@ MONGOS_SOCKET = "%2Fvar%2Fsnap%2Fcharmed-mongodb%2Fcommon%2Fvar%2Fmongodb-27018.
 TEST_USER_NAME = "TestUserName1"
 TEST_USER_PWD = "Test123"
 TEST_DB_NAME = "my-test-db"
+TEST_GROUP_ROLE_NAME = "testgrouprole"
 PING_CMD = "db.runCommand({ping: 1})"
 MONGOS_RELATION = "mongos_proxy"
 CLIENT_RELATION = "mongodb"

@@ -89,6 +89,7 @@ from single_kernel_mongo.exceptions import (
     DeferrableError,
     DeferrableFailedHookChecksError,
     EarlyRemovalOfConfigServerError,
+    EntityError,
     FailedToElectNewPrimaryError,
     InvalidConfigRoleError,
     InvalidLdapQueryTemplateError,
@@ -1676,14 +1677,16 @@ class MongoDBOperator(OperatorProtocol, Object):
         try:
             if self.state.is_role(MongoDBRoles.REPLICATION):
                 for relation in self.state.client_relations:
-                    self.mongo_manager.reconcile_mongo_users_and_dbs(relation)
+                    self.mongo_manager.reconcile_client_access(relation)
             elif self.state.is_role(MongoDBRoles.CONFIG_SERVER):
                 for relation in self.state.cluster_relations:
-                    self.mongo_manager.reconcile_mongo_users_and_dbs(relation)
+                    self.mongo_manager.reconcile_client_access(relation)
         except DatabaseRequestedHasNotRunYetError:
             logger.info(
                 "Database requested has not run yet. Users and DBs will be reconciled later."
             )
+        except EntityError as e:
+            logger.error("Entity error for a client/cluster relation: %s", e)
         self.state.app_peer_data.db_initialised = True
 
     @property

@@ -138,6 +138,30 @@ class DatabaseRequestedHasNotRunYetError(Exception):
     """Raised when the database event has not run yet."""
 
 
+class EntityError(Exception):
+    """Base class for GROUP/USER entity request validation errors."""
+
+
+class RoleNameConflictError(EntityError):
+    """Raised when a GROUP entity's requested role name is reserved or already claimed."""
+
+
+class RoleNameChangedError(EntityError):
+    """Raised when a GROUP entity's requested name changes after the role was created."""
+
+
+class InvalidEntityPermissionsError(EntityError):
+    """Raised when a GROUP entity's `entity-permissions` field can't be parsed/applied."""
+
+
+class InvalidEntityNameError(EntityError):
+    """Raised when the requested GROUP entity's name can't be validated."""
+
+
+class InvalidEntityRolesError(EntityError):
+    """Raised when a GROUP entity's `extra-group-roles` contains an unrecognized value."""
+
+
 class ShardAuthError(Exception):
     """Raised when a shard doesn't have the same auth as the config server."""
 

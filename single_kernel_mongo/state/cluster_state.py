@@ -33,6 +33,11 @@ class ClusterStateKeys(str, Enum):
     USERNAME = "username"
     PASSWORD = "password"
     CLUSTER_ID = "cluster-id"
+    ENTITY_TYPE = "entity-type"
+    EXTRA_GROUP_ROLES = "extra-group-roles"
+    ENTITY_PERMISSIONS = "entity-permissions"
+    REQUESTED_ENTITY_SECRET = "requested-entity-secret"
+    ENTITY_NAME = "entity-name"
 
 
 class ClusterState(AbstractRelationState[Data]):
@@ -84,6 +89,53 @@ class ClusterState(AbstractRelationState[Data]):
     def extra_user_roles(self, value: set[str]):
         roles_str = ",".join(value)
         self.update({ClusterStateKeys.EXTRA_USER_ROLES.value: roles_str})
+
+    @property
+    def entity_type(self) -> str | None:
+        """Return the entity-type value in the databag (e.g. `GROUP`), if any was forwarded."""
+        return self.relation_data.get(ClusterStateKeys.ENTITY_TYPE.value, None)
+
+    @entity_type.setter
+    def entity_type(self, value: str):
+        self.update({ClusterStateKeys.ENTITY_TYPE.value: value})
+
+    @property
+    def extra_group_roles(self) -> set[str]:
+        """Return extra group roles value in the databag."""
+        return set(  # type: ignore[return-value]
+            self.relation_data.get(ClusterStateKeys.EXTRA_GROUP_ROLES.value, "default").split(",")
+        )
+
+    @extra_group_roles.setter
+    def extra_group_roles(self, value: set[str]):
+        roles_str = ",".join(value)
+        self.update({ClusterStateKeys.EXTRA_GROUP_ROLES.value: roles_str})
+
+    @property
+    def entity_permissions(self) -> str | None:
+        """Return the raw (JSON) entity-permissions value in the databag, if any."""
+        return self.relation_data.get(ClusterStateKeys.ENTITY_PERMISSIONS.value, None)
+
+    @entity_permissions.setter
+    def entity_permissions(self, value: str):
+        self.update({ClusterStateKeys.ENTITY_PERMISSIONS.value: value})
+
+    @property
+    def requested_entity_secret(self) -> str | None:
+        """Return the id of the (mongos-owned) secret carrying the requested entity's name.
+
+        The config-server would not have access to the original client-owned secret.
+        """
+        return self.relation_data.get(ClusterStateKeys.REQUESTED_ENTITY_SECRET.value, None)
+
+    @requested_entity_secret.setter
+    def requested_entity_secret(self, value: str):
+        self.update({ClusterStateKeys.REQUESTED_ENTITY_SECRET.value: value})
+
+    @property
+    def entity_name(self) -> str | None:
+        """Returns the entity (role) name created and shared back by the config-server."""
+        return self.relation_data.get(ClusterStateKeys.ENTITY_NAME.value, None)
 
     @property
     def internal_ca_secret(self) -> str | None:

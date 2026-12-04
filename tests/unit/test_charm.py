@@ -406,7 +406,7 @@ def test_initialise_config_server_before_reconciling_cluster_users(harness, mock
     mocker.patch.object(harness.charm.operator.mongo_manager, "initialise_charm_admin_users")
     reconcile_users = mocker.patch.object(
         harness.charm.operator.mongo_manager,
-        "reconcile_mongo_users_and_dbs",
+        "reconcile_client_access",
         side_effect=DatabaseRequestedHasNotRunYetError,
     )
 

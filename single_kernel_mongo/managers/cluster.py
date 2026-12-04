@@ -22,6 +22,7 @@ from single_kernel_mongo.config.models import MongosTLSState
 from single_kernel_mongo.config.relations import RelationNames
 from single_kernel_mongo.config.statuses import (
     CharmStatuses,
+    EntityStatuses,
     MongoDBStatuses,
     MongosStatuses,
 )
@@ -30,6 +31,7 @@ from single_kernel_mongo.exceptions import (
     DatabaseRequestedHasNotRunYetError,
     DeferrableError,
     DeferrableFailedHookChecksError,
+    EntityError,
     FailedToGetHostsError,
     IncompatibleMongosTLSError,
     InvalidMongosTLSError,
@@ -117,7 +119,7 @@ class ClusterProvider(Object):
 
         config_server_db = self.state.generate_config_server_db(relation)
         try:
-            self.dependent.mongo_manager.reconcile_mongo_users_and_dbs(relation)
+            self.dependent.mongo_manager.reconcile_client_access(relation)
         except (PyMongoError, FailedToGetHostsError, DatabaseRequestedHasNotRunYetError):
             # Failed to get hosts error is unique to mongos-k8s charm. In other charms we do not
             # foresee issues to retrieve hosts. However in external mongos-k8s, the leader can
@@ -126,6 +128,14 @@ class ClusterProvider(Object):
             raise DeferrableError(
                 "Failed to add user for mongos."
             ) from DatabaseRequestedHasNotRunYetError
+        except EntityError as e:
+            logger.error("Entity error for relation %s: %s", relation.id, e)
+            self.state.statuses.add(
+                EntityStatuses.status_for_entity_error(e),
+                scope="unit",
+                component=self.dependent.name,
+            )
+            return
 
         relation_data = {
             ClusterStateKeys.KEYFILE.value: self.state.get_keyfile(),
@@ -192,9 +202,7 @@ class ClusterProvider(Object):
 
         if self.substrate == Substrates.VM:
             try:
-                self.dependent.mongo_manager.reconcile_mongo_users_and_dbs(
-                    relation, relation_departing=True
-                )
+                self.dependent.mongo_manager.remove_client_access(relation)
             except (PyMongoError, FailedToGetHostsError, DatabaseRequestedHasNotRunYetError):
                 # Failed to get hosts error is unique to mongos-k8s charm. In other charms we do not
                 # foresee issues to retrieve hosts. However in external mongos-k8s, the leader can
@@ -654,9 +662,12 @@ class ClusterRequirer(Object):
         # applications and their users and we proceed to update the users and their DBs.
         try:
             for relation in self.state.client_relations:
-                self.dependent.mongo_manager.reconcile_mongo_users_and_dbs(relation)
+                self.dependent.mongo_manager.reconcile_client_access(relation)
         except (PyMongoError, FailedToGetHostsError, DatabaseRequestedHasNotRunYetError):
             raise DeferrableError("Failed to add users on mongos-k8s router.")
+        except EntityError as e:
+            logger.error("Entity error for a client relation: %s", e)
+            return
 
     def remove_users_for_k8s_routers(self, relation: Relation) -> None:
         """Handles the removal of all client mongos-k8s users and the mongos-k8s admin user.

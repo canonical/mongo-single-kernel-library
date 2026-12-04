@@ -2,6 +2,7 @@
 # See LICENSE file for licensing details.
 
 import logging
+from typing import Any
 
 import jubilant
 from tenacity import (
@@ -11,12 +12,22 @@ from tenacity import (
     wait_fixed,
 )
 
+from tests.integration.helpers.constants import (
+    BASE,
+    DATA_INTEGRATOR_APP_NAME,
+    TIMEOUT,
+)
 from tests.integration.helpers.jubilant_common import (
+    add_juju_secret,
     execute_on_mongod,
     get_application_relation_data,
     get_mongodb_hostname_for_unit,
     get_mongodb_hostnames_for_app,
     replica_set_uri,
+)
+from tests.integration.helpers.status_helpers import (
+    are_agents_idle,
+    are_apps_active_and_agents_idle,
 )
 from tests.integration.helpers.types import Substrate
 
@@ -88,3 +99,81 @@ def assert_created_user_can_connect(
     )
 
     assert result.succeeded, f"User {username} failed to connect with password {password}"
+
+
+def group_role_integrator_app_name(role_name: str) -> str:
+    """Returns the deterministic data-integrator app name used by create_mongodb_group_role."""
+    return f"{role_name}-integrator"
+
+
+def create_mongodb_group_role(
+    juju: jubilant.Juju,
+    app_name: str,
+    role_name: str,
+    db: str = "superdb",
+) -> str:
+    """Requests a MongoDB GROUP entity role via a dedicated data-integrator relation.
+
+    This deploys its own data-integrator instance (configured with entity-type=GROUP and a
+    requested-entities-secret keyed on role_name) and integrates it with app_name.
+
+    Returns:
+        The application name of the deployed data-integrator instance
+    """
+    integrator_app = group_role_integrator_app_name(role_name)
+
+    juju.deploy(
+        DATA_INTEGRATOR_APP_NAME,
+        app=integrator_app,
+        channel="latest/stable",
+        base=BASE,
+        config={"database-name": db, "entity-type": "GROUP"},
+    )
+
+    juju.wait(
+        lambda status: are_agents_idle(status, integrator_app, idle_period=20),
+        timeout=TIMEOUT,
+    )
+
+    secret_uri = add_juju_secret(
+        juju, integrator_app, f"{role_name}-entity-secret", {role_name: "None"}
+    )
+    juju.config(integrator_app, {"requested-entities-secret": secret_uri})
+
+    juju.integrate(integrator_app, app_name)
+
+    juju.wait(
+        lambda status: are_apps_active_and_agents_idle(
+            status, integrator_app, app_name, idle_period=30
+        ),
+        timeout=TIMEOUT,
+    )
+
+    return integrator_app
+
+
+def get_mongo_role_info(
+    juju: jubilant.Juju,
+    substrate: Substrate,
+    app_name: str,
+    uri: str,
+    role_name: str,
+    role_db: str = "admin",
+    container_name: str = "mongod",
+) -> dict[str, Any] | None:
+    """Returns the role document for role_name on role_db (via rolesInfo), or None if absent."""
+    result = execute_on_mongod(
+        juju,
+        substrate,
+        app_name,
+        uri=uri,
+        command=(
+            f"db.getSiblingDB('{role_db}').runCommand("
+            f"{{rolesInfo: {{role: '{role_name}', db: '{role_db}'}}, showPrivileges: true}})"
+        ),
+        container_name=container_name,
+    )
+    assert result.succeeded, f"Failed to query rolesInfo for role {role_name}: {result.stderr}"
+
+    roles = (result.data or {}).get("roles", [])
+    return roles[0] if roles else None

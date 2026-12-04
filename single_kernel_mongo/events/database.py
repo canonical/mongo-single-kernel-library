@@ -16,9 +16,11 @@ from pymongo.errors import PyMongoError
 
 from single_kernel_mongo.config.literals import Substrates
 from single_kernel_mongo.config.relations import RelationNames
+from single_kernel_mongo.config.statuses import EntityStatuses
 from single_kernel_mongo.core.structured_config import MongoDBRoles
 from single_kernel_mongo.exceptions import (
     DatabaseRequestedHasNotRunYetError,
+    EntityError,
     FailedToGetHostsError,
     UpgradeInProgressError,
 )
@@ -57,17 +59,22 @@ class DatabaseEventsHandler(Object):
         self.framework.observe(
             self.database_provides.on.database_requested, self._on_relation_event
         )
+        self.framework.observe(
+            self.database_provides.on.database_entity_requested, self._on_relation_event
+        )
+        self.framework.observe(
+            self.database_provides.on.database_entity_permissions_changed,
+            self._on_relation_event,
+        )
 
-    def _on_relation_event(self, event: RelationEvent):
-        """Handle relation joined events.
+    def _on_relation_event(self, event: RelationEvent) -> None:
+        """Handle relation joined, changed, or broken events.
 
         When relations join, change, or depart, the :class:`MongoDBClientRelation`
-        creates or drops MongoDB users and sets credentials into relation
+        creates or drops MongoDB users and roles, and sets credentials into relation
         data. As a result, related charm gets credentials for accessing the
         MongoDB database.
         """
-        relation_departing = False
-        relation_changed = False
         if (
             self.dependent.substrate == Substrates.VM
             and self.relation_name == RelationNames.MONGOS_PROXY
@@ -87,30 +94,14 @@ class DatabaseEventsHandler(Object):
             event.defer()
             return
 
-        if isinstance(event, RelationBrokenEvent):
-            relation_departing = True
-            if not self.dependent.state.has_departed_run(event.relation.id):
-                defer_event_with_info_log(
-                    logger,
-                    event,
-                    "relation broken",
-                    "must wait for relation departed hook to decide if relation should be removed.",
-                )
-                return
-            if self.dependent.state.is_scaling_down(event.relation.id):
-                logger.info(
-                    "Relation broken event due to scale down, do not proceed to remove users."
-                )
-                return
-            logger.info("Relation broken event due to relation removal, proceed to remove user.")
-        if isinstance(event, RelationChangedEvent):
-            relation_changed = True
-            logger.info("Relation changed event, updating relation data.")
-
         try:
-            self.manager.reconcile_mongo_users_and_dbs(
-                event.relation, relation_departing, relation_changed
-            )
+            match event:
+                case RelationBrokenEvent():
+                    self._handle_relation_broken(event)
+                case RelationChangedEvent():
+                    self._handle_relation_changed(event)
+                case _:
+                    self.manager.reconcile_client_access(event.relation)
         except (PyMongoError, FailedToGetHostsError, DatabaseRequestedHasNotRunYetError) as e:
             # Failed to get hosts error is unique to mongos-k8s charm. In other charms we do not
             # foresee issues to retrieve hosts. However in external mongos-k8s, the leader can
@@ -119,6 +110,64 @@ class DatabaseEventsHandler(Object):
             logger.error("Deferring _on_relation_event since: error=%r", e)
             event.defer()
             return
+        except EntityError as e:
+            logger.error("Entity error for relation %s: %s", event.relation.id, e)
+            self.dependent.state.statuses.add(
+                EntityStatuses.status_for_entity_error(e),
+                scope="unit",
+                component=self.dependent.name,
+            )
+            return
+
+    def _handle_relation_broken(self, event: RelationBrokenEvent) -> None:
+        """Removes the user or role for this relation, unless it isn't actually going away."""
+        if not self.dependent.state.has_departed_run(event.relation.id):
+            defer_event_with_info_log(
+                logger,
+                event,
+                "relation broken",
+                "must wait for relation departed hook to decide if relation should be removed.",
+            )
+            return
+        if self.dependent.state.is_scaling_down(event.relation.id):
+            logger.info("Relation broken event due to scale down, do not proceed to remove users.")
+            return
+        logger.info("Relation broken event due to relation removal, proceed to remove user.")
+        self.manager.remove_client_access(event.relation)
+
+    def _handle_relation_changed(self, event: RelationChangedEvent) -> None:
+        """Handles a plain relation-changed event not covered by a more specific event.
+
+        This is the fallback for any relation-data change that didn't match one of the
+        library's more specific `database_requested`/`database_entity_requested`/
+        `database_entity_permissions_changed` events - usually just a diff we don't act on.
+        It's also the only place `entity-type` being added *after* a relation already got a
+        plain user would ever surface: the library doesn't emit any custom event for that
+        transition at all.
+        """
+        logger.info("Relation changed event, updating relation data.")
+        username = f"relation-{event.relation.id}"
+        if username in self.dependent.state.app_peer_data.managed_users and (
+            self.dependent.state.entities.is_group_entity_requested(event.relation)
+            or self.dependent.state.entities.is_user_entity_requested(event.relation)
+        ):
+            # entity-type can't be added retroactively: the library only emits
+            # database_entity_requested when `database`/`entity-type` are added
+            # *together*; adding entity-type to an already-established plain-user relation
+            # fires no custom event at all, so without this check we'd silently keep the
+            # old plain user forever and never create a role.
+            logger.error(
+                "entity-type was added to relation %s after it was already established "
+                "as a plain user; this isn't supported.",
+                event.relation.id,
+            )
+            self.dependent.state.statuses.add(
+                EntityStatuses.ENTITY_TYPE_ADDED_LATE.value,
+                scope="unit",
+                component=self.dependent.name,
+            )
+            return
+        self.manager.update_diff(event.relation)
 
     # Checks:
     def pass_hook_checks(self, event: RelationEvent) -> bool:
@@ -128,6 +177,15 @@ class DatabaseEventsHandler(Object):
             status := self.dependent.get_relation_feasible_status(self.relation_name)
         ):
             self.dependent.state.statuses.add(status, scope="unit", component=self.dependent.name)
+            return False
+
+        # We only support GROUP entity or no entity.
+        if self.dependent.state.entities.is_user_entity_requested(event.relation):
+            self.dependent.state.statuses.add(
+                EntityStatuses.UNSUPPORTED_ENTITY_TYPE.value,
+                scope="unit",
+                component=self.dependent.name,
+            )
             return False
 
         # We shouldn't try to create or update users if the database is not

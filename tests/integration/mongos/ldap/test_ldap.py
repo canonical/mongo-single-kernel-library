@@ -27,11 +27,11 @@ from tests.integration.helpers.jubilant_ldap import (
     LDAP_OFFER,
     apply_ldif,
     consume_glauth_offers,
-    create_mongodb_user_roles,
     deploy_glauth,
     generate_mongodb_ldap_client,
     teardown_offers,
 )
+from tests.integration.helpers.jubilant_relations import create_mongodb_group_role
 from tests.integration.helpers.jubilant_sharding import (
     deploy_cluster_components,
     integrate_sharding_components,
@@ -66,7 +66,7 @@ def test_build_and_deploy_mongodb_cluster(
         mongodb_charm=mongodb_charm,
         mongod_resource=mongod_resource,
         extra_config_config_server={
-            "ldap-query-template": "dc=glauth,dc=com??sub?(&(objectClass=posixGroup)(uniqueMember={PROVIDED_USER}))"
+            "ldap-query-template": "dc=glauth,dc=com?ou?sub?(&(objectClass=posixGroup)(uniqueMember={PROVIDED_USER}))"
         },
         num_units_cluster_config={
             CONFIG_SERVER_APP_NAME: 1,
@@ -89,9 +89,7 @@ def test_build_and_deploy_mongodb_cluster(
     # Apply the LDIF file on glauth-utils to create users and groups
     apply_ldif(juju_k8s_model, "ldap_entries.ldif")
 
-    create_mongodb_user_roles(
-        juju, substrate, CONFIG_SERVER_APP_NAME, "ou=superheroes,ou=users,dc=glauth,dc=com"
-    )
+    create_mongodb_group_role(juju, CONFIG_SERVER_APP_NAME, "superheroes")
 
 
 def test_build_and_deploy_mongos(

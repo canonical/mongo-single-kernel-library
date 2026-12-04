@@ -188,6 +188,36 @@ InternalUsers = (
     CharmedLogRotateUser,
 )
 
+# Custom roles created directly by the charm for its own internal users
+CHARM_MANAGED_ROLES = frozenset({user.mongodb_role for user in InternalUsers if user.mongodb_role})
+
+# MongoDB's own built-in roles (https://www.mongodb.com/docs/manual/reference/built-in-roles/).
+# A custom role must never use one of these names to avoid collision or shadowing.
+MONGODB_BUILTIN_ROLES = frozenset(
+    {
+        "read",
+        "readWrite",
+        "dbAdmin",
+        "dbOwner",
+        "userAdmin",
+        "clusterAdmin",
+        "clusterManager",
+        "clusterMonitor",
+        "hostManager",
+        "backup",
+        "restore",
+        "readAnyDatabase",
+        "readWriteAnyDatabase",
+        "userAdminAnyDatabase",
+        "dbAdminAnyDatabase",
+        "root",
+        "__system",
+    }
+)
+
+# Role names that a relation's requested GROUP entity may never use.
+RESERVED_ROLE_NAMES = MONGODB_BUILTIN_ROLES | CHARM_MANAGED_ROLES
+
 
 def get_user_from_username(username: str) -> MongoDBUser:
     """Return the MongoDBUser instance that matches the given username.
