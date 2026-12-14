@@ -259,6 +259,8 @@ class WorkloadBase(ABC):  # pragma: nocover
     def delete(self, path: Path) -> None:
         """Deletes the file from the unit.
 
+        If the file does not exist, this is a no-op.
+
         Args:
             path: the full filepath of the file to delete.
         """

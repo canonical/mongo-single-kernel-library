@@ -334,3 +334,32 @@ def test_exists(tmp_path):
 
     tmp_file.write_text("0xdeadbeef")
     assert workload.exists(tmp_file)
+
+
+def test_vm_delete(tmp_path):
+    tmp_file = tmp_path / "delete_file"
+    workload = VMMongoDBWorkload(role=VM_MONGOD, container=None)
+
+    tmp_file.write_text("0xdeadbeef")
+    workload.delete(tmp_file)
+    assert not tmp_file.exists()
+
+    # Deleting a missing file is a no-op
+    workload.delete(tmp_file)
+
+
+def test_k8s_delete_missing_ok(mocker):
+    from ops.pebble import PathError
+
+    from single_kernel_mongo.config.models import K8S_MONGOD
+    from single_kernel_mongo.workload import KubernetesMongoDBWorkload
+
+    container = mocker.MagicMock()
+    workload = KubernetesMongoDBWorkload(role=K8S_MONGOD, container=container)
+
+    container.remove_path.side_effect = PathError(kind="not-found", message="not found")
+    workload.delete(Path("/tmp/missing"))
+
+    container.remove_path.side_effect = PathError(kind="generic-file-error", message="permission denied")
+    with pytest.raises(WorkloadServiceError):
+        workload.delete(Path("/tmp/protected"))

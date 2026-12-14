@@ -363,8 +363,7 @@ class TLSManager(AbstractManagerStatus[CharmState]):
             local_keyfile_file = self.state.paths.ext_pem_file
             local_ca_file = self.state.paths.ext_ca_file
             for file in (local_keyfile_file, local_ca_file):
-                if file.exists() and file.is_file():
-                    file.unlink()
+                file.unlink(missing_ok=True)
 
     def push_tls_files_to_workload(self, internal: bool) -> None:
         """Write current TLS certificate files to the workload filesystem.

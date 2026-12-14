@@ -239,8 +239,7 @@ class CommonBackupManager(Object, BackupConfigManager, AbstractManagerStatus[Cha
 
         # cleanup local certificate if it exists
         local_cert_file = TRUST_STORE_PATH / TrustStoreFiles.PBM.value
-        if local_cert_file.exists() and local_cert_file.is_file():
-            local_cert_file.unlink()
+        local_cert_file.unlink(missing_ok=True)
 
         self.dependent.remove_ca_cert_from_trust_store(TrustStoreFiles.PBM)
         self.remove_cert_from_shards()

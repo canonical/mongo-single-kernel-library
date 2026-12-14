@@ -249,8 +249,7 @@ class LDAPManager(Object, AbstractManagerStatus[CharmState]):
             self.workload.delete(self.workload.paths.ldap_certificates_file)
 
         local_cert_file = TRUST_STORE_PATH / TrustStoreFiles.LDAP.value
-        if local_cert_file.exists() and local_cert_file.is_file():
-            local_cert_file.unlink()
+        local_cert_file.unlink(missing_ok=True)
 
         if self.state.db_initialised:  # Don't restart if we haven't initialised the DB yet.
             self.dependent.async_restart_charm_services(force=False)
