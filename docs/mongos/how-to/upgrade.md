@@ -1,6 +1,6 @@
 (upgrade-mongos)=
 
-# How to upgrade
+# How to upgrade Charmed Mongos
 
 ## Major version upgrade
 
