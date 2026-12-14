@@ -256,14 +256,13 @@ def test_command_success_failure(mocker, caplog, command):
 @pytest.mark.parametrize(
     "output,expected",
     [
-        ("active\n", True),
-        ("inactive\n", False),
-        ("failed\n", False),
+        (True, True),
+        (False, False),
     ],
 )
-def test_active(mocker, output: str, expected: bool):
+def test_active(mocker, output: bool, expected: bool):
     mocker.patch(
-        "single_kernel_mongo.core.vm_workload.VMWorkload.exec",
+        "single_kernel_mongo.core.vm_workload.service_running",
         return_value=output,
     )
     workload = VMMongoDBWorkload(role=VM_MONGOD, container=None)

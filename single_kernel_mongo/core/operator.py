@@ -450,7 +450,7 @@ class OperatorProtocol(
             self.workload.exec(["chown", "-R", "root:root", f"{full_path}"])
             self.workload.exec(["chmod", "644", f"{full_path}"])
             # Reload the daemon to take the override into account.
-            self.workload.exec(["systemctl", "daemon-reload"])
+            daemon_reload()
 
     def remove_systemd_overrides(self) -> None:
         """Sets up some overrides to allow the service to run smoothly."""
@@ -462,4 +462,4 @@ class OperatorProtocol(
             if path.exists():
                 full_path.unlink()
                 path.rmdir()
-            self.workload.exec(["systemctl", "daemon-reload"])
+            daemon_reload()

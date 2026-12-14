@@ -26,6 +26,10 @@ import logging
 from typing import ClassVar, Generic, TypeVar
 
 import ops.log
+from charmlibs.systemd import (
+    service_restart,
+    service_running,
+)
 from data_platform_helpers.advanced_statuses.handler import StatusHandler
 from data_platform_helpers.advanced_statuses.models import StatusObject
 from data_platform_helpers.advanced_statuses.protocol import (
@@ -116,7 +120,7 @@ class AbstractMongoCharm(AbstractManagerStatus[CharmState], Generic[T, U], Charm
     )
     def _wait_for_snapd(self) -> None:
         """Wait until the snapd service is active."""
-        self.workload.exec(["systemctl", "is-active", "--quiet", "snapd.service"])
+        service_running("snapd.service")
 
     def on_install(self, _):
         """First install event handler."""
@@ -125,7 +129,7 @@ class AbstractMongoCharm(AbstractManagerStatus[CharmState], Generic[T, U], Charm
                 CharmStatuses.INSTALLING_MONGODB.value, scope="unit"
             )
             logger.info("Restarting snapd before installing the MongoDB workload snap")
-            self.workload.exec(["systemctl", "restart", "snapd.service"])
+            service_restart("snapd.service")
             self._wait_for_snapd()
             self.workload.install()
 
