@@ -9,7 +9,7 @@ from logging import getLogger
 from pathlib import Path
 
 from ops import Container
-from ops.pebble import APIError, ChangeError, ConnectionError, ExecError, TimeoutError
+from ops.pebble import APIError, ChangeError, ConnectionError, ExecError, PathError, TimeoutError
 from typing_extensions import override
 
 from single_kernel_mongo.config.literals import KubernetesUser
@@ -73,6 +73,11 @@ class KubernetesWorkload(WorkloadBase):
         except ChangeError as e:
             logger.exception("Change Error: %s", e)
             raise WorkloadServiceError(e.err) from e
+        except PathError as e:
+            if e.kind == "not-found":
+                return
+            logger.exception("Path Error: %s", e)
+            raise WorkloadServiceError(e.message) from e
         except TimeoutError as e:
             logger.exception("Timeout Error: %s", e)
             raise WorkloadServiceError(*e.args) from e
@@ -97,6 +102,11 @@ class KubernetesWorkload(WorkloadBase):
         except ChangeError as e:
             logger.exception("Change Error: %s", e)
             raise WorkloadServiceError(e.err) from e
+        except PathError as e:
+            if e.kind == "not-found":
+                return
+            logger.exception("Path Error: %s", e)
+            raise WorkloadServiceError(e.message) from e
         except TimeoutError as e:
             logger.exception("Timeout Error: %s", e)
             raise WorkloadServiceError(*e.args) from e
@@ -124,6 +134,11 @@ class KubernetesWorkload(WorkloadBase):
         except ChangeError as e:
             logger.exception("Change Error: %s", e)
             raise WorkloadServiceError(e.err) from e
+        except PathError as e:
+            if e.kind == "not-found":
+                return
+            logger.exception("Path Error: %s", e)
+            raise WorkloadServiceError(e.message) from e
         except TimeoutError as e:
             logger.exception("Timeout Error: %s", e)
             raise WorkloadServiceError(*e.args) from e
@@ -153,6 +168,11 @@ class KubernetesWorkload(WorkloadBase):
         except ConnectionError as e:
             logger.exception("Connection Error: %s", e)
             raise WorkloadServiceError(*e.args) from e
+        except PathError as e:
+            if e.kind == "not-found":
+                return
+            logger.exception("Path Error: %s", e)
+            raise WorkloadServiceError(e.message) from e
         except TimeoutError as e:
             logger.exception("Timeout Error: %s", e)
             raise WorkloadServiceError(*e.args) from e
@@ -179,6 +199,11 @@ class KubernetesWorkload(WorkloadBase):
         except ConnectionError as e:
             logger.exception("Connection Error: %s", e)
             raise WorkloadServiceError(*e.args) from e
+        except PathError as e:
+            if e.kind == "not-found":
+                return
+            logger.exception("Path Error: %s", e)
+            raise WorkloadServiceError(e.message) from e
         except TimeoutError as e:
             logger.exception("Timeout Error: %s", e)
             raise WorkloadServiceError(*e.args) from e
@@ -213,6 +238,11 @@ class KubernetesWorkload(WorkloadBase):
         except ChangeError as e:
             logger.exception("Change Error: %s", e)
             raise WorkloadServiceError(e.err) from e
+        except PathError as e:
+            if e.kind == "not-found":
+                return
+            logger.exception("Path Error: %s", e)
+            raise WorkloadServiceError(e.message) from e
         except TimeoutError as e:
             logger.exception("Timeout Error: %s", e)
             raise WorkloadServiceError(*e.args) from e
@@ -235,6 +265,11 @@ class KubernetesWorkload(WorkloadBase):
         except ChangeError as e:
             logger.exception("Change Error: %s", e)
             raise WorkloadServiceError(e.err) from e
+        except PathError as e:
+            if e.kind == "not-found":
+                return
+            logger.exception("Path Error: %s", e)
+            raise WorkloadServiceError(e.message) from e
         except TimeoutError as e:
             logger.exception("Timeout Error: %s", e)
             raise WorkloadServiceError(*e.args) from e
@@ -259,6 +294,11 @@ class KubernetesWorkload(WorkloadBase):
         except ChangeError as e:
             logger.exception("Change Error: %s", e)
             raise WorkloadServiceError(e.err) from e
+        except PathError as e:
+            if e.kind == "not-found":
+                return
+            logger.exception("Path Error: %s", e)
+            raise WorkloadServiceError(e.message) from e
         except TimeoutError as e:
             logger.exception("Timeout Error: %s", e)
             raise WorkloadServiceError(*e.args) from e
@@ -282,6 +322,11 @@ class KubernetesWorkload(WorkloadBase):
         except ConnectionError as e:
             logger.exception("Connection Error: %s", e)
             raise WorkloadServiceError(*e.args) from e
+        except PathError as e:
+            if e.kind == "not-found":
+                return
+            logger.exception("Path Error: %s", e)
+            raise WorkloadServiceError(e.message) from e
         except TimeoutError as e:
             logger.exception("Timeout Error: %s", e)
             raise WorkloadServiceError(*e.args) from e
@@ -359,6 +404,11 @@ class KubernetesWorkload(WorkloadBase):
             raise WorkloadExecError(
                 masked_cmd, -1, "Pebble client can't connect to the socket."
             ) from e
+        except PathError as e:
+            if e.kind == "not-found":
+                return
+            logger.exception("Path Error: %s", e)
+            raise WorkloadServiceError(e.message) from e
         except TimeoutError as e:
             logger.debug("cmd failed - cmd=%s, Pebble client polling timeout.", masked_cmd)
             raise WorkloadExecError(masked_cmd, -1, "Pebble client polling timeout.") from e
@@ -412,6 +462,11 @@ class KubernetesWorkload(WorkloadBase):
         except ConnectionError as e:
             logger.exception("Connection Error: %s", e)
             raise WorkloadServiceError(*e.args) from e
+        except PathError as e:
+            if e.kind == "not-found":
+                return
+            logger.exception("Path Error: %s", e)
+            raise WorkloadServiceError(e.message) from e
         except TimeoutError as e:
             logger.exception("Timeout Error: %s", e)
             raise WorkloadServiceError(*e.args) from e

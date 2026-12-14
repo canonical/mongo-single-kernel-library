@@ -197,9 +197,7 @@ class VMWorkload(WorkloadBase):
 
     @override
     def delete(self, path: Path) -> None:
-        if not path.exists() or not path.is_file():
-            return
-        path.unlink()
+        path.unlink(missing_ok=True)
 
     @override
     def copy_to_unit(self, src: Path, destination: Path) -> None:  # pragma: nocover
