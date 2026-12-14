@@ -12,6 +12,10 @@ LDAP (Lightweight Directory Access Protocol) enables centralized authentication 
 This guide goes over the steps to integrate LDAP as an authentication method with the MongoDB charm within the Juju ecosystem.
 
 ```{caution}
+LDAP and OIDC are mutually exclusive. If OIDC is enabled, follow {ref}`enable-oidc` to remove its integrations before enabling LDAP.
+```
+
+```{caution}
 In this guide, we use [self-signed certificates](https://en.wikipedia.org/wiki/Self-signed_certificate) provided by the [`self-signed-certificates` operator](https://github.com/canonical/self-signed-certificates-operator).
 
 **This is not recommended for a production environment.**
@@ -146,6 +150,8 @@ This step is not needed with MongoDB K8s. Proceed to the next section: {ref}`con
 ## Configure roles
 
 With the MongoDB LDAP integration, you must define roles whose names are the exact Distinguished Name (DN) of a group in the LDAP directory.
+
+See {ref}`create-roles` for managing roles with Data Integrator and the current limitation on external group names. LDAP DNs contain characters that cannot be used as keys in Data Integrator's requested-entity secret, so create these roles manually as shown below.
 
 For example, if you have a group named `ou=superheroes,ou=users,dc=glauth,dc=com`, create a role such as:
 
