@@ -44,3 +44,33 @@ def test_add_replset_member(mongo_connection, mocker):
 
     mocker.patch.object(mongo_connection.client.admin, "command", new=mock_command)
     mongo_connection.add_replset_member("host1.new-cluster:27017")
+
+
+@pytest.mark.parametrize(
+    ("hello_response", "expected"),
+    [
+        (
+            {
+                "info": "Does not have a valid replica set config",
+                "isWritablePrimary": False,
+                "secondary": False,
+            },
+            False,
+        ),
+        (
+            {"setName": "mongodb", "isWritablePrimary": False, "secondary": False},
+            False,
+        ),
+        (
+            {"setName": "mongodb", "isWritablePrimary": False, "secondary": True},
+            True,
+        ),
+        (
+            {"setName": "mongodb", "isWritablePrimary": True, "secondary": False},
+            True,
+        ),
+    ],
+)
+def test_is_replset_member_synced(mongo_connection, mocker, hello_response, expected):
+    mocker.patch.object(mongo_connection.client.admin, "command", return_value=hello_response)
+    assert mongo_connection.is_replset_member_synced() is expected

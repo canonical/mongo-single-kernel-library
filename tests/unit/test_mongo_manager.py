@@ -1,10 +1,14 @@
 # Copyright 2024 Canonical Ltd.
 # See LICENSE file for licensing details.
 
+import json
+
 import pytest
-from ops.testing import Harness
+from ops.testing import Context, Harness, PeerRelation, Secret, State
 from pymongo.errors import OperationFailure, PyMongoError
 
+from single_kernel_mongo.config.relations import PeerRelationNames
+from single_kernel_mongo.core.structured_config import MongoDBRoles
 from single_kernel_mongo.exceptions import SetPasswordError
 from single_kernel_mongo.utils.mongo_connection import NotReadyError
 from single_kernel_mongo.utils.mongodb_users import (
@@ -176,6 +180,116 @@ def test_update_cluster_ip_source_allowlist(harness: Harness[MongoTestCharm], mo
     assert config.standalone is True
     assert mock_connection.call_args.kwargs == {"direct": True}
     mock_update.assert_called_once_with(["10.0.0.0/24"])
+
+
+def _mongo_scenario_state(mongodb_container, mongodb_name: str) -> State:
+    app_secret = Secret(
+        label=f"{mongodb_name}.app",
+        owner="app",
+        tracked_content={
+            "charmed-operator-password": "op-password",
+            "charmed-stats-password": "stats-password",
+            "charmed-backup-password": "backup-password",
+            "charmed-logrotate-password": "logrotate-password",
+        },
+    )
+    return State(
+        leader=True,
+        containers=mongodb_container,
+        config={"role": MongoDBRoles.REPLICATION.value},
+        secrets={app_secret},
+        relations={
+            PeerRelation(
+                endpoint=PeerRelationNames.PEERS.value,
+                local_app_data={
+                    "role": MongoDBRoles.REPLICATION.value,
+                    "db_initialised": json.dumps(True),
+                },
+                local_unit_data={"database-address": "10.0.0.1"},
+            ),
+            PeerRelation(endpoint=PeerRelationNames.STATUS_PEERS.value),
+            PeerRelation(endpoint=PeerRelationNames.LDAP_PEERS.value),
+            PeerRelation(endpoint=PeerRelationNames.ROLLINGOPS_PEERS.value),
+        },
+    )
+
+
+def test_update_cluster_ip_source_allowlist_skips_auth_failure_before_replset_sync(
+    mongodb_ctx: Context[MongoTestCharm],
+    mongodb_container,
+    mongodb_name: str,
+    short_mock_fs_interactions,
+    mocker,
+):
+    mocker.patch("single_kernel_mongo.managers.mongo.MongoManager.get_statuses", return_value=[])
+    mock_connection = mocker.patch("single_kernel_mongo.managers.mongo.MongoConnection")
+    mock_mongo = mock_connection.return_value.__enter__.return_value
+    mock_mongo.set_cluster_ip_source_allowlist.side_effect = OperationFailure(
+        "Authentication failed.", code=18
+    )
+    mock_mongo.is_replset_member_synced.return_value = False
+
+    with mongodb_ctx(
+        mongodb_ctx.on.collect_unit_status(),
+        _mongo_scenario_state(mongodb_container, mongodb_name),
+    ) as scenario:
+        scenario.charm.operator.mongo_manager.update_cluster_ip_source_allowlist(["10.0.0.0/24"])
+
+    mock_mongo.set_cluster_ip_source_allowlist.assert_called_once_with(["10.0.0.0/24"])
+    mock_mongo.is_replset_member_synced.assert_called_once_with()
+
+
+def test_update_cluster_ip_source_allowlist_reraises_auth_failure_on_synced_member(
+    mongodb_ctx: Context[MongoTestCharm],
+    mongodb_container,
+    mongodb_name: str,
+    short_mock_fs_interactions,
+    mocker,
+):
+    mocker.patch("single_kernel_mongo.managers.mongo.MongoManager.get_statuses", return_value=[])
+    mock_connection = mocker.patch("single_kernel_mongo.managers.mongo.MongoConnection")
+    mock_mongo = mock_connection.return_value.__enter__.return_value
+    mock_mongo.set_cluster_ip_source_allowlist.side_effect = OperationFailure(
+        "Authentication failed.", code=18
+    )
+    mock_mongo.is_replset_member_synced.return_value = True
+
+    with mongodb_ctx(
+        mongodb_ctx.on.collect_unit_status(),
+        _mongo_scenario_state(mongodb_container, mongodb_name),
+    ) as scenario:
+        with pytest.raises(OperationFailure):
+            scenario.charm.operator.mongo_manager.update_cluster_ip_source_allowlist(
+                ["10.0.0.0/24"]
+            )
+
+    mock_mongo.is_replset_member_synced.assert_called_once_with()
+
+
+def test_update_cluster_ip_source_allowlist_reraises_non_auth_failure(
+    mongodb_ctx: Context[MongoTestCharm],
+    mongodb_container,
+    mongodb_name: str,
+    short_mock_fs_interactions,
+    mocker,
+):
+    mocker.patch("single_kernel_mongo.managers.mongo.MongoManager.get_statuses", return_value=[])
+    mock_connection = mocker.patch("single_kernel_mongo.managers.mongo.MongoConnection")
+    mock_mongo = mock_connection.return_value.__enter__.return_value
+    mock_mongo.set_cluster_ip_source_allowlist.side_effect = OperationFailure(
+        "Unauthorized", code=13
+    )
+
+    with mongodb_ctx(
+        mongodb_ctx.on.collect_unit_status(),
+        _mongo_scenario_state(mongodb_container, mongodb_name),
+    ) as scenario:
+        with pytest.raises(OperationFailure):
+            scenario.charm.operator.mongo_manager.update_cluster_ip_source_allowlist(
+                ["10.0.0.0/24"]
+            )
+
+    mock_mongo.is_replset_member_synced.assert_not_called()
 
 
 def test_initialise_operator_user(harness: Harness[MongoTestCharm], mocker, substrate: Substrate):

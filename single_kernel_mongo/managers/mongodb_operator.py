@@ -25,7 +25,7 @@ from data_platform_helpers.advanced_statuses.types import Scope as DPHScope
 from data_platform_helpers.version_check import CrossAppVersionChecker, get_charm_revision
 from ops.framework import Object
 from ops.model import Container, ModelError, SecretNotFoundError, Unit
-from pymongo.errors import OperationFailure, PyMongoError, ServerSelectionTimeoutError
+from pymongo.errors import PyMongoError
 from tenacity import (
     RetryError,
     Retrying,
@@ -1271,14 +1271,14 @@ class MongoDBOperator(OperatorProtocol, Object):
         if not self.refresh_in_progress:
             try:
                 self.perform_self_healing()
-            except (ServerSelectionTimeoutError, OperationFailure) as e:
-                logger.warning("Failed to perform self healing: %s", e)
             except ShardAuthError:
                 logger.warning("Failed to add shard")
             except NotDrainedError:
                 logger.warning("Still draining shard.")
             except NotReadyError:
                 logger.warning("Not ready.")
+            except PyMongoError as e:
+                logger.warning("Failed to perform self healing: %s", e)
             except WorkloadServiceError:
                 logger.warning("Workload service error.")
 
@@ -1323,6 +1323,7 @@ class MongoDBOperator(OperatorProtocol, Object):
         self.update_ips_in_databag()
 
         if not self.charm.unit.is_leader():
+            self.sync_cluster_network_access_restrictions()
             logger.debug("Only the leader can perform reconfigurations to the replica set.")
             return
 

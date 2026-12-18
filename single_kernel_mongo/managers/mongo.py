@@ -53,6 +53,7 @@ from single_kernel_mongo.utils.mongo_config import (
     MongoConfiguration,
 )
 from single_kernel_mongo.utils.mongo_connection import MongoConnection, NotReadyError
+from single_kernel_mongo.utils.mongo_error_codes import MongoErrorCodes
 from single_kernel_mongo.utils.mongodb_users import (
     OPERATOR_ROLE,
     AuthRestrictions,
@@ -228,13 +229,36 @@ class MongoManager(Object, AbstractManagerStatus[CharmState]):
                 )
                 mongo.update_user_auth_restrictions(config)
 
+    def _is_local_mongod_replset_member_synced(self) -> bool:
+        """Return True if local mongod has joined and synced with the replica set."""
+        params = self.state.operator_config.tls_config
+        uri = f"mongodb://localhost:{MongoPorts.MONGODB_PORT.value}/?{urlencode(params)}"
+        try:
+            with MongoConnection(EMPTY_CONFIGURATION, uri, direct=True) as direct_mongo:
+                return direct_mongo.is_replset_member_synced()
+        except (FileNotFoundError, PyMongoError) as e:
+            logger.debug("Failed to inspect local mongod replica set state: %s", e)
+            return True
+
     def update_cluster_ip_source_allowlist(self, allowlist: list[str]) -> None:
         """Update the cluster IP source allowlist at runtime."""
         config = self.state.mongodb_config_for_user(
             CharmedOperatorUser, hosts={"localhost"}, standalone=True
         )
-        with MongoConnection(config, direct=True) as mongo:
-            mongo.set_cluster_ip_source_allowlist(allowlist)
+        try:
+            with MongoConnection(config, direct=True) as mongo:
+                mongo.set_cluster_ip_source_allowlist(allowlist)
+        except OperationFailure as e:
+            if (
+                e.code == MongoErrorCodes.AUTHENTICATION_FAILED
+                and not self._is_local_mongod_replset_member_synced()
+            ):
+                logger.info(
+                    "Local mongod has not synced replica set users yet; "
+                    "skipping runtime cluster IP source allowlist update."
+                )
+                return
+            raise
 
     def reconcile_mongo_users_and_dbs(
         self,

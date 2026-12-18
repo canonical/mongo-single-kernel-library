@@ -115,6 +115,13 @@ class MongoConnection:
 
         return True
 
+    def is_replset_member_synced(self) -> bool:
+        """Return True if this mongod instance is an active primary or secondary."""
+        hello = self.client.admin.command("hello")
+        return bool(
+            hello.get("setName") and (hello.get("isWritablePrimary") or hello.get("secondary"))
+        )
+
     @retry(
         stop=stop_after_attempt(3),
         wait=wait_fixed(5),
