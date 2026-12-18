@@ -262,6 +262,8 @@ def short_mock_fs_interactions(mocker, substrate: Substrate) -> None:
             return_value=True,
         )
         mocker.patch("single_kernel_mongo.core.vm_workload.VMWorkload.exec")
+        mocker.patch("single_kernel_mongo.abstract_charm.service_restart")
+        mocker.patch("single_kernel_mongo.abstract_charm.service_running", return_value=True)
         mocker.patch("single_kernel_mongo.core.vm_workload.VMWorkload.delete")
         mocker.patch("single_kernel_mongo.core.vm_workload.VMWorkload.write")
         mocker.patch("single_kernel_mongo.core.vm_workload.VMWorkload.start")

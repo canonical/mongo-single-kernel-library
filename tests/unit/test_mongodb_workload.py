@@ -269,10 +269,11 @@ def test_active(mocker, output: bool, expected: bool):
     assert workload.active() == expected
 
 
-def test_active_exec_failure(mocker):
+def test_active_service_inactive(mocker):
+    mocker.patch("tenacity.nap.time.sleep")
     mocker.patch(
-        "single_kernel_mongo.core.vm_workload.VMWorkload.exec",
-        side_effect=WorkloadExecError("systemctl", 3, "", "inactive"),
+        "single_kernel_mongo.core.vm_workload.service_running",
+        return_value=False,
     )
     workload = VMMongoDBWorkload(role=VM_MONGOD, container=None)
     assert workload.active() is False

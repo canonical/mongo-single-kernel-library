@@ -120,7 +120,8 @@ class AbstractMongoCharm(AbstractManagerStatus[CharmState], Generic[T, U], Charm
     )
     def _wait_for_snapd(self) -> None:
         """Wait until the snapd service is active."""
-        service_running("snapd.service")
+        if not service_running("snapd.service"):
+            raise WorkloadExecError("snapd.service", 3, stderr="snapd.service is not active")
 
     def on_install(self, _):
         """First install event handler."""

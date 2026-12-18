@@ -84,6 +84,16 @@ def test_install_blocks_snap_install_failure(harness, mocker):
     mock_running.assert_called_with("snapd.service")
 
 
+@pytest.mark.skip_if_substrate(Substrate.k8s)
+def test_wait_for_snapd_retries_until_active(harness, mocker):
+    mocker.patch("tenacity.nap.time.sleep")
+    mock_running = mocker.patch(
+        "single_kernel_mongo.abstract_charm.service_running", side_effect=[False, False, True]
+    )
+    harness.charm._wait_for_snapd()
+    assert mock_running.call_count == 3
+
+
 @pytest.mark.skip_if_substrate(Substrate.lxd)
 def test_mongod_pebble_ready(harness, mocker):
     """Tests that under regular conditions, the service is set and defer has not been called."""
