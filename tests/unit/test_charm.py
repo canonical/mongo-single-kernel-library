@@ -2,13 +2,15 @@
 # See LICENSE file for licensing details.
 
 import json
+from dataclasses import replace
 
 import pytest
 from data_platform_helpers.advanced_statuses.models import StatusObject
 from ops import BlockedStatus, WaitingStatus
+from ops.hookcmds import Network
 from ops.model import ModelError
 from ops.pebble import PathError, ProtocolError
-from ops.testing import ActionFailed, Harness
+from ops.testing import ActionFailed, Context, Harness, PeerRelation, Relation, Secret, State
 from pymongo.errors import ConfigurationError, ConnectionFailure, OperationFailure
 
 from single_kernel_mongo.config.literals import Scope
@@ -17,7 +19,7 @@ from single_kernel_mongo.config.models import (
     PasswordManagementContext,
     PasswordManagementState,
 )
-from single_kernel_mongo.config.relations import RelationNames
+from single_kernel_mongo.config.relations import PeerRelationNames, RelationNames
 from single_kernel_mongo.config.statuses import (
     LdapStatuses,
     MongoDBStatuses,
@@ -33,6 +35,9 @@ from single_kernel_mongo.exceptions import (
     WorkloadExecError,
     WorkloadNotReadyError,
     WorkloadServiceError,
+)
+from single_kernel_mongo.lib.charms.data_platform_libs.v0.data_interfaces import (
+    DatabaseProviderData,
 )
 from single_kernel_mongo.utils.mongo_connection import NotReadyError
 from single_kernel_mongo.utils.mongodb_users import (
@@ -2136,3 +2141,342 @@ def test_get_relation_feasible_status(
 
     computed_status = harness.charm.operator.get_relation_feasible_status(rel_name.value)
     assert computed_status == status
+
+
+def test_database_relation_changed_before_database_requested_creates_user(
+    mongodb_ctx: Context[MongoTestCharm],
+    mongodb_container,
+    mongodb_name: str,
+    short_mock_fs_interactions,
+    mocker,
+):
+    mocker.patch(
+        "single_kernel_mongo.utils.network_helpers.network_get",
+        return_value=Network._from_dict(
+            {
+                "bind-addresses": [
+                    {
+                        "mac-address": "aa:bb",
+                        "interface-name": "eth0",
+                        "addresses": [
+                            {"hostname": "host", "value": "10.0.0.1", "cidr": "10.0.0.1/24"}
+                        ],
+                    }
+                ],
+                "egress-subnets": ["127.0.0.0/24"],
+                "ingress-addresses": ["10.0.0.1"],
+            }
+        ),
+    )
+    mocker.patch(
+        "single_kernel_mongo.utils.mongo_connection.MongoConnection.user_exists",
+        return_value=False,
+    )
+    mock_create_user = mocker.patch(
+        "single_kernel_mongo.utils.mongo_connection.MongoConnection.create_user"
+    )
+    mocker.patch("single_kernel_mongo.utils.mongo_connection.MongoConnection.update_user")
+
+    app_secret = Secret(
+        label=f"{mongodb_name}.app",
+        owner="app",
+        tracked_content={
+            "charmed-operator-password": "op-password",
+            "charmed-stats-password": "stats-password",
+            "charmed-backup-password": "backup-password",
+            "charmed-logrotate-password": "logrotate-password",
+        },
+    )
+    db_rel = Relation(
+        id=16,
+        endpoint=RelationNames.DATABASE.value,
+        remote_app_name="client-app",
+        remote_app_data={"requested-secrets": '["username", "password", "uris"]'},
+        remote_units_data={0: {"private-address": "10.0.0.5"}},
+    )
+    state_0 = State(
+        leader=True,
+        containers=mongodb_container,
+        config={"role": MongoDBRoles.REPLICATION.value},
+        secrets={app_secret},
+        relations={
+            PeerRelation(
+                endpoint=PeerRelationNames.PEERS.value,
+                local_app_data={
+                    "role": MongoDBRoles.REPLICATION.value,
+                    "db_initialised": "true",
+                },
+                local_unit_data={"database-address": "10.0.0.1"},
+            ),
+            PeerRelation(endpoint=PeerRelationNames.STATUS_PEERS.value),
+            PeerRelation(endpoint=PeerRelationNames.LDAP_PEERS.value),
+            PeerRelation(endpoint=PeerRelationNames.ROLLINGOPS_PEERS.value),
+            db_rel,
+        },
+    )
+
+    state_1 = mongodb_ctx.run(mongodb_ctx.on.relation_changed(db_rel), state_0)
+    assert state_1.deferred == []
+    mock_create_user.assert_not_called()
+
+    db_rel_1 = state_1.get_relation(db_rel.id)
+    db_rel_2 = replace(
+        db_rel_1,
+        remote_app_data={**db_rel_1.remote_app_data, "database": "reprodb"},
+    )
+    state_1_updated = replace(
+        state_1,
+        relations={*(r for r in state_1.relations if r.id != db_rel.id), db_rel_2},
+    )
+
+    state_2 = mongodb_ctx.run(mongodb_ctx.on.relation_changed(db_rel_2), state_1_updated)
+
+    mock_create_user.assert_called_once()
+    assert mock_create_user.call_args.args[0] == f"relation-{db_rel.id}"
+    out_rel = state_2.get_relation(db_rel.id)
+    assert out_rel.local_app_data["database"] == "reprodb"
+
+
+def test_update_app_relation_data_skips_uncreated_user(harness: Harness[MongoTestCharm]):
+    harness.set_leader(True)
+    harness.charm.operator.state.app_peer_data.role = MongoDBRoles.REPLICATION
+    harness.charm.operator.state.db_initialised = True
+    with harness.hooks_disabled():
+        rel_id = harness.add_relation(RelationNames.DATABASE.value, "client-app")
+        harness.add_relation_unit(rel_id, "client-app/0")
+        harness.update_relation_data(rel_id, "client-app", {"database": "reprodb"})
+
+    relation = harness.model.get_relation(RelationNames.DATABASE.value, rel_id)
+    assert relation is not None
+    harness.charm.operator.mongo_manager.update_app_relation_data(relation)
+
+    data_interface = DatabaseProviderData(harness.model, RelationNames.DATABASE.value)
+    assert data_interface.fetch_my_relation_field(rel_id, "username") is None
+    assert data_interface.fetch_my_relation_field(rel_id, "password") is None
+
+
+def test_database_relation_reconciles_when_unit_joins_after_early_database_request(
+    mongodb_ctx: Context[MongoTestCharm],
+    mongodb_container,
+    mongodb_name: str,
+    short_mock_fs_interactions,
+    mocker,
+):
+    mocker.patch(
+        "single_kernel_mongo.utils.network_helpers.network_get",
+        return_value=Network._from_dict(
+            {
+                "bind-addresses": [
+                    {
+                        "mac-address": "aa:bb",
+                        "interface-name": "eth0",
+                        "addresses": [
+                            {"hostname": "host", "value": "10.0.0.1", "cidr": "10.0.0.1/24"}
+                        ],
+                    }
+                ],
+                "egress-subnets": ["127.0.0.0/24"],
+                "ingress-addresses": ["10.0.0.1"],
+            }
+        ),
+    )
+    mocker.patch(
+        "single_kernel_mongo.utils.mongo_connection.MongoConnection.user_exists",
+        return_value=False,
+    )
+    mock_create_user = mocker.patch(
+        "single_kernel_mongo.utils.mongo_connection.MongoConnection.create_user"
+    )
+    mocker.patch("single_kernel_mongo.utils.mongo_connection.MongoConnection.update_user")
+
+    app_secret = Secret(
+        label=f"{mongodb_name}.app",
+        owner="app",
+        tracked_content={
+            "charmed-operator-password": "op-password",
+            "charmed-stats-password": "stats-password",
+            "charmed-backup-password": "backup-password",
+            "charmed-logrotate-password": "logrotate-password",
+        },
+    )
+    # Simulate provider `data` already recording `database` before any requirer unit joined
+    # (e.g. `database_requested` fired while `db_initialised` was False and no unit was in scope).
+    db_rel = Relation(
+        id=17,
+        endpoint=RelationNames.DATABASE.value,
+        remote_app_name="client-app",
+        local_app_data={"data": json.dumps({"database": "reprodb"})},
+        remote_app_data={"database": "reprodb"},
+        remote_units_data={0: {"private-address": "10.0.0.6"}},
+    )
+    state_0 = State(
+        leader=True,
+        containers=mongodb_container,
+        config={"role": MongoDBRoles.REPLICATION.value},
+        secrets={app_secret},
+        relations={
+            PeerRelation(
+                endpoint=PeerRelationNames.PEERS.value,
+                local_app_data={
+                    "role": MongoDBRoles.REPLICATION.value,
+                    "db_initialised": "true",
+                },
+                local_unit_data={"database-address": "10.0.0.1"},
+            ),
+            PeerRelation(endpoint=PeerRelationNames.STATUS_PEERS.value),
+            PeerRelation(endpoint=PeerRelationNames.LDAP_PEERS.value),
+            PeerRelation(endpoint=PeerRelationNames.ROLLINGOPS_PEERS.value),
+            db_rel,
+        },
+    )
+
+    state_1 = mongodb_ctx.run(mongodb_ctx.on.relation_changed(db_rel), state_0)
+
+    mock_create_user.assert_called_once()
+    assert mock_create_user.call_args.args[0] == f"relation-{db_rel.id}"
+    out_rel = state_1.get_relation(db_rel.id)
+    assert out_rel.local_app_data["database"] == "reprodb"
+
+
+def test_phantom_credentials_repaired_on_update_app_relation_data(
+    harness: Harness[MongoTestCharm], mocker
+):
+    mocker.patch(
+        "single_kernel_mongo.utils.network_helpers.network_get",
+        return_value=Network._from_dict(
+            {
+                "bind-addresses": [
+                    {
+                        "mac-address": "aa:bb",
+                        "interface-name": "eth0",
+                        "addresses": [
+                            {"hostname": "host", "value": "10.0.0.1", "cidr": "10.0.0.1/24"}
+                        ],
+                    }
+                ],
+                "egress-subnets": ["127.0.0.0/24"],
+                "ingress-addresses": ["10.0.0.1"],
+            }
+        ),
+    )
+    mocker.patch(
+        "single_kernel_mongo.utils.mongo_connection.MongoConnection.user_exists",
+        return_value=False,
+    )
+    mock_create_user = mocker.patch(
+        "single_kernel_mongo.utils.mongo_connection.MongoConnection.create_user"
+    )
+
+    harness.set_leader(True)
+    harness.charm.operator.state.app_peer_data.role = MongoDBRoles.REPLICATION
+    harness.charm.operator.state.db_initialised = True
+    with harness.hooks_disabled():
+        rel_id = harness.add_relation(RelationNames.DATABASE.value, "client-app")
+        harness.add_relation_unit(rel_id, "client-app/0")
+        harness.update_relation_data(rel_id, "client-app/0", {"private-address": "10.0.0.5"})
+        harness.update_relation_data(rel_id, "client-app", {"database": "reprodb"})
+        data_interface = DatabaseProviderData(harness.model, RelationNames.DATABASE.value)
+        data_interface.set_credentials(rel_id, f"relation-{rel_id}", "existing-phantom-pw")
+
+    relation = harness.model.get_relation(RelationNames.DATABASE.value, rel_id)
+    assert relation is not None
+    harness.charm.operator.mongo_manager.update_app_relation_data(relation)
+
+    mock_create_user.assert_called_once()
+    assert mock_create_user.call_args.args[0] == f"relation-{rel_id}"
+    assert mock_create_user.call_args.args[1] == "existing-phantom-pw"
+    assert f"relation-{rel_id}" in harness.charm.operator.state.app_peer_data.managed_users
+
+
+def test_phantom_credentials_repaired_on_relation_changed(
+    mongodb_ctx: Context[MongoTestCharm],
+    mongodb_container,
+    mongodb_name: str,
+    short_mock_fs_interactions,
+    mocker,
+):
+    mocker.patch(
+        "single_kernel_mongo.utils.network_helpers.network_get",
+        return_value=Network._from_dict(
+            {
+                "bind-addresses": [
+                    {
+                        "mac-address": "aa:bb",
+                        "interface-name": "eth0",
+                        "addresses": [
+                            {"hostname": "host", "value": "10.0.0.1", "cidr": "10.0.0.1/24"}
+                        ],
+                    }
+                ],
+                "egress-subnets": ["127.0.0.0/24"],
+                "ingress-addresses": ["10.0.0.1"],
+            }
+        ),
+    )
+    mocker.patch(
+        "single_kernel_mongo.utils.mongo_connection.MongoConnection.user_exists",
+        return_value=False,
+    )
+    mock_create_user = mocker.patch(
+        "single_kernel_mongo.utils.mongo_connection.MongoConnection.create_user"
+    )
+    mocker.patch("single_kernel_mongo.utils.mongo_connection.MongoConnection.update_user")
+
+    app_secret = Secret(
+        label=f"{mongodb_name}.app",
+        owner="app",
+        tracked_content={
+            "charmed-operator-password": "op-password",
+            "charmed-stats-password": "stats-password",
+            "charmed-backup-password": "backup-password",
+            "charmed-logrotate-password": "logrotate-password",
+        },
+    )
+    user_secret = Secret(
+        label=f"{RelationNames.DATABASE.value}.18.user.secret",
+        owner="app",
+        tracked_content={
+            "username": "relation-18",
+            "password": "existing-phantom-pw",
+        },
+    )
+    db_rel = Relation(
+        id=18,
+        endpoint=RelationNames.DATABASE.value,
+        remote_app_name="client-app",
+        local_app_data={
+            "data": json.dumps({"database": "reprodb"}),
+            "secret-user": user_secret.id,
+        },
+        remote_app_data={
+            "database": "reprodb",
+            "requested-secrets": '["username", "password", "uris"]',
+        },
+        remote_units_data={0: {"private-address": "10.0.0.7"}},
+    )
+    state_0 = State(
+        leader=True,
+        containers=mongodb_container,
+        config={"role": MongoDBRoles.REPLICATION.value},
+        secrets={app_secret, user_secret},
+        relations={
+            PeerRelation(
+                endpoint=PeerRelationNames.PEERS.value,
+                local_app_data={
+                    "role": MongoDBRoles.REPLICATION.value,
+                    "db_initialised": "true",
+                },
+                local_unit_data={"database-address": "10.0.0.1"},
+            ),
+            PeerRelation(endpoint=PeerRelationNames.STATUS_PEERS.value),
+            PeerRelation(endpoint=PeerRelationNames.LDAP_PEERS.value),
+            PeerRelation(endpoint=PeerRelationNames.ROLLINGOPS_PEERS.value),
+            db_rel,
+        },
+    )
+
+    mongodb_ctx.run(mongodb_ctx.on.relation_changed(db_rel), state_0)
+
+    mock_create_user.assert_called_once()
+    assert mock_create_user.call_args.args[0] == "relation-18"
+    assert mock_create_user.call_args.args[1] == "existing-phantom-pw"

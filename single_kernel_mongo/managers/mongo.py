@@ -262,15 +262,17 @@ class MongoManager(Object, AbstractManagerStatus[CharmState]):
             case (True, False):
                 self.remove_user(relation)
             case (False, True):
-                self.update_diff(relation)
+                self._reconcile_relation_changed(relation)
             case (True, True):
                 raise ValueError("This case should never happen")
 
-    def update_diff(self, relation: Relation):
-        """Update the relation databag with the diff of data.
+    def _reconcile_relation_changed(self, relation: Relation) -> None:
+        """Reconcile relation user state on relation-changed without touching diff data.
 
-        Args:
-            relation: The relation to update the databag from.
+        DatabaseProvides manages the provider `data` field used to diff incoming
+        relation changes and emit `database_requested`. Before `database` is set by
+        the requirer, relation-changed has nothing to reconcile and must not defer;
+        once `database` is set, ensure the user exists and its roles are up to date.
         """
         if not self.charm.unit.is_leader():
             return
@@ -278,18 +280,13 @@ class MongoManager(Object, AbstractManagerStatus[CharmState]):
             self.model,
             relation.name,
         )
-        # We do nothing if the Database Requested event has not run yet.
         if not data_interface.fetch_relation_field(relation.id, "database"):
-            logger.info(f"Database Requested for {relation} has not run yet, skipping.")
-            raise DatabaseRequestedHasNotRunYetError
-
-        if not relation.units:
-            logger.info(f"Database Requested for {relation} has not run yet, skipping.")
-            raise DatabaseRequestedHasNotRunYetError
-
-        actual_data = data_interface.fetch_relation_data([relation.id]).get(relation.id, {})
-        new_data = {key: value for key, value in actual_data.items() if key != "data"}
-        data_interface.update_relation_data(relation.id, {"data": json.dumps(new_data)})
+            logger.info("Database Requested for %s has not run yet, skipping.", relation)
+            return
+        username = f"relation-{relation.id}"
+        if username not in self.state.app_peer_data.managed_users:
+            self.add_user(relation)
+        self.update_user(relation)
 
     def add_user(self, relation: Relation):
         """Add a user for this relation."""
@@ -314,14 +311,18 @@ class MongoManager(Object, AbstractManagerStatus[CharmState]):
 
         # We do nothing if the user already exists in DB.
         if has_user:
+            if username not in managed_users:
+                managed_users.add(username)
+                self.state.app_peer_data.managed_users = managed_users
             return
 
         auth_restrictions = self._compute_auth_restrictions(relation, data_interface)
+        existing_password = data_interface.fetch_my_relation_field(relation.id, "password")
 
         with MongoConnection(self.state.mongo_config) as mongo:
             config = self.get_config(
                 username,
-                None,  # We are creating the user, which means we don't have password for it yet
+                existing_password,
                 data_interface,
                 relation,
             )
@@ -447,14 +448,13 @@ class MongoManager(Object, AbstractManagerStatus[CharmState]):
         username = data_interface.fetch_my_relation_field(relation.id, "username")
         password = data_interface.fetch_my_relation_field(relation.id, "password")
         if not username or not password:
-            username = username or f"relation-{relation.id}"
-            password = password or self.workload.generate_password()
-            # Only set some of it was missing.
-            data_interface.set_credentials(
-                relation.id,
-                username,
-                password,
-            )
+            logger.info("Credentials for %s have not been created yet, skipping.", relation)
+            return
+        if (
+            f"relation-{relation.id}" not in self.state.app_peer_data.managed_users
+            and relation.units
+        ):
+            self.add_user(relation)
         config = self.get_config(
             username,
             password,
