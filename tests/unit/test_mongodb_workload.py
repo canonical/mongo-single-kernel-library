@@ -256,24 +256,24 @@ def test_command_success_failure(mocker, caplog, command):
 @pytest.mark.parametrize(
     "output,expected",
     [
-        ("active\n", True),
-        ("inactive\n", False),
-        ("failed\n", False),
+        (True, True),
+        (False, False),
     ],
 )
-def test_active(mocker, output: str, expected: bool):
+def test_active(mocker, output: bool, expected: bool):
     mocker.patch(
-        "single_kernel_mongo.core.vm_workload.VMWorkload.exec",
+        "single_kernel_mongo.core.vm_workload.service_running",
         return_value=output,
     )
     workload = VMMongoDBWorkload(role=VM_MONGOD, container=None)
     assert workload.active() == expected
 
 
-def test_active_exec_failure(mocker):
+def test_active_service_inactive(mocker):
+    mocker.patch("tenacity.nap.time.sleep")
     mocker.patch(
-        "single_kernel_mongo.core.vm_workload.VMWorkload.exec",
-        side_effect=WorkloadExecError("systemctl", 3, "", "inactive"),
+        "single_kernel_mongo.core.vm_workload.service_running",
+        return_value=False,
     )
     workload = VMMongoDBWorkload(role=VM_MONGOD, container=None)
     assert workload.active() is False

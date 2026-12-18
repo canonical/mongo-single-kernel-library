@@ -13,6 +13,7 @@ from platform import machine
 from shutil import copyfile
 
 import charmlibs.snap as snap
+from charmlibs.systemd import service_running
 from ops import Container
 from tenacity import (
     retry,
@@ -301,11 +302,7 @@ class VMWorkload(WorkloadBase):
         Query systemd to determine whether the snap's service is active.
         """
         unit = f"snap.{SNAP_NAME}.{self.service}.service"
-        try:
-            output = self.exec(["systemctl", "is-active", unit])
-        except WorkloadExecError:
-            return False
-        return output.strip() == "active"
+        return service_running(unit)
 
     @override
     @retry(
