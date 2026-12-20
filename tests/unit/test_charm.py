@@ -6,10 +6,11 @@ import json
 import pytest
 from data_platform_helpers.advanced_statuses.models import StatusObject
 from ops import BlockedStatus, WaitingStatus
+from ops.hookcmds import Network
 from ops.model import ModelError
 from ops.pebble import PathError, ProtocolError
-from ops.testing import ActionFailed, Harness
-from pymongo.errors import ConfigurationError, ConnectionFailure, OperationFailure
+from ops.testing import ActionFailed, Context, Harness, PeerRelation, Secret, State
+from pymongo.errors import AutoReconnect, ConfigurationError, ConnectionFailure, OperationFailure
 
 from single_kernel_mongo.config.literals import Scope
 from single_kernel_mongo.config.models import (
@@ -17,7 +18,7 @@ from single_kernel_mongo.config.models import (
     PasswordManagementContext,
     PasswordManagementState,
 )
-from single_kernel_mongo.config.relations import RelationNames
+from single_kernel_mongo.config.relations import PeerRelationNames, RelationNames
 from single_kernel_mongo.config.statuses import (
     LdapStatuses,
     MongoDBStatuses,
@@ -1516,6 +1517,166 @@ def test_non_leader_peer_changed_update_runtime_cluster_ip_source_allowlist_vm(
 
     mock_update.assert_called()
     mock_sync.assert_called_once()
+
+
+def _replset_scenario_state(
+    mongodb_container,
+    mongodb_name: str,
+    *,
+    leader: bool,
+    peers_data: dict[int, dict[str, str]] | None = None,
+) -> tuple[PeerRelation, State]:
+    app_secret = Secret(
+        label=f"{mongodb_name}.app",
+        owner="app",
+        tracked_content={
+            "charmed-operator-password": "op-password",
+            "charmed-stats-password": "stats-password",
+            "charmed-backup-password": "backup-password",
+            "charmed-logrotate-password": "logrotate-password",
+        },
+    )
+    peer_rel = PeerRelation(
+        endpoint=PeerRelationNames.PEERS.value,
+        local_app_data={
+            "role": MongoDBRoles.REPLICATION.value,
+            "db_initialised": "true",
+        },
+        local_unit_data={"database-address": "10.0.0.1"},
+        peers_data=peers_data or {},
+    )
+    state = State(
+        leader=leader,
+        containers=mongodb_container,
+        config={"role": MongoDBRoles.REPLICATION.value},
+        secrets={app_secret},
+        relations={
+            peer_rel,
+            PeerRelation(endpoint=PeerRelationNames.STATUS_PEERS.value),
+            PeerRelation(endpoint=PeerRelationNames.LDAP_PEERS.value),
+            PeerRelation(endpoint=PeerRelationNames.ROLLINGOPS_PEERS.value),
+        },
+    )
+    return peer_rel, state
+
+
+def _mock_network_helpers_get(mocker) -> None:
+    mocker.patch(
+        "single_kernel_mongo.utils.network_helpers.network_get",
+        return_value=Network._from_dict(
+            {
+                "bind-addresses": [
+                    {
+                        "mac-address": "aa:bb",
+                        "interface-name": "eth0",
+                        "addresses": [
+                            {"hostname": "host", "value": "10.0.0.1", "cidr": "10.0.0.1/24"}
+                        ],
+                    }
+                ],
+                "egress-subnets": ["127.0.0.0/24"],
+                "ingress-addresses": ["10.0.0.1"],
+            }
+        ),
+    )
+
+
+@pytest.mark.skip_if_substrate(Substrate.k8s)
+def test_replacement_leader_peer_changed_adds_unit_before_local_replset_sync(
+    mongodb_ctx: Context[MongoTestCharm],
+    mongodb_container,
+    mongodb_name: str,
+    mocker,
+    short_mock_fs_interactions,
+):
+    _mock_network_helpers_get(mocker)
+    mocker.patch("single_kernel_mongo.managers.mongo.MongoManager.get_statuses", return_value=[])
+    mocker.patch(
+        "single_kernel_mongo.managers.vault.VaultManager.get_degraded_state", return_value=None
+    )
+    mock_sync_file = mocker.patch(
+        "single_kernel_mongo.managers.config.MongoDBConfigManager.sync_cluster_ip_source_allowlist_to_file"
+    )
+    mock_update_users = mocker.patch(
+        "single_kernel_mongo.managers.mongo.MongoManager.update_users_local_auth_restrictions"
+    )
+    mock_process_added = mocker.patch(
+        "single_kernel_mongo.managers.mongo.MongoManager.process_added_units"
+    )
+    mocker.patch(
+        "single_kernel_mongo.managers.mongodb_operator.MongoDBOperator.process_unremoved_units"
+    )
+    mock_connection = mocker.patch("single_kernel_mongo.managers.mongo.MongoConnection")
+    mock_mongo = mock_connection.return_value.__enter__.return_value
+    mock_mongo.set_cluster_ip_source_allowlist.side_effect = OperationFailure(
+        "Authentication failed.", code=18
+    )
+    mock_mongo.is_replset_member_synced.return_value = False
+
+    peer_rel, state_in = _replset_scenario_state(
+        mongodb_container,
+        mongodb_name,
+        leader=True,
+        peers_data={1: {"database-address": "10.0.0.2"}},
+    )
+    state_out = mongodb_ctx.run(mongodb_ctx.on.relation_changed(peer_rel), state_in)
+
+    assert state_out.deferred == []
+    mock_sync_file.assert_called()
+    mock_update_users.assert_called()
+    mock_process_added.assert_called()
+
+
+@pytest.mark.skip_if_substrate(Substrate.k8s)
+def test_non_leader_perform_self_healing_syncs_network_access_restrictions(
+    mongodb_ctx: Context[MongoTestCharm],
+    mongodb_container,
+    mongodb_name: str,
+    mocker,
+    short_mock_fs_interactions,
+):
+    _mock_network_helpers_get(mocker)
+    mocker.patch("single_kernel_mongo.managers.mongo.MongoManager.get_statuses", return_value=[])
+    mocker.patch(
+        "single_kernel_mongo.managers.vault.VaultManager.get_degraded_state", return_value=None
+    )
+    mocker.patch("single_kernel_mongo.managers.config.VaultConfigManager.configure_and_restart")
+    mock_sync = mocker.patch(
+        "single_kernel_mongo.managers.mongodb_operator.MongoDBOperator.sync_cluster_network_access_restrictions"
+    )
+
+    _, state_in = _replset_scenario_state(mongodb_container, mongodb_name, leader=False)
+    mongodb_ctx.run(mongodb_ctx.on.update_status(), state_in)
+
+    mock_sync.assert_called_once_with()
+
+
+@pytest.mark.skip_if_substrate(Substrate.k8s)
+def test_follower_update_status_catches_transient_pymongo_error(
+    mongodb_ctx: Context[MongoTestCharm],
+    mongodb_container,
+    mongodb_name: str,
+    mocker,
+    short_mock_fs_interactions,
+):
+    _mock_network_helpers_get(mocker)
+    mocker.patch("single_kernel_mongo.managers.mongo.MongoManager.get_statuses", return_value=[])
+    mocker.patch(
+        "single_kernel_mongo.managers.vault.VaultManager.get_degraded_state", return_value=None
+    )
+    mocker.patch("single_kernel_mongo.managers.config.VaultConfigManager.configure_and_restart")
+    mocker.patch(
+        "single_kernel_mongo.managers.config.MongoDBConfigManager.sync_cluster_ip_source_allowlist_to_file"
+    )
+    mock_update = mocker.patch(
+        "single_kernel_mongo.managers.mongo.MongoManager.update_cluster_ip_source_allowlist",
+        side_effect=AutoReconnect("connection reset"),
+    )
+
+    _, state_in = _replset_scenario_state(mongodb_container, mongodb_name, leader=False)
+    mongodb_ctx.run(mongodb_ctx.on.update_status(), state_in)
+
+    mock_update.assert_called_once()
 
 
 def test_reconfigure_not_already_initialised(
