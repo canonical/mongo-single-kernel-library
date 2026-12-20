@@ -344,7 +344,12 @@ def test_cluster_requirer_update_mongos_and_restart(
 
     data = Path("tests/unit/data/mongos.conf").read_text().splitlines()
 
-    mocker.patch("single_kernel_mongo.managers.mongo.MongoManager.reconcile_mongo_users_and_dbs")
+    mocker.patch(
+        "single_kernel_mongo.utils.mongo_connection.MongoConnection.user_exists",
+        return_value=False,
+    )
+    mocker.patch("single_kernel_mongo.utils.mongo_connection.MongoConnection.create_user")
+    mocker.patch("single_kernel_mongo.utils.mongo_connection.MongoConnection.update_user")
 
     mocker.patch(
         "single_kernel_mongo.core.vm_workload.VMWorkload.read",

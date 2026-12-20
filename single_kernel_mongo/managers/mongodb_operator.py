@@ -1673,17 +1673,20 @@ class MongoDBOperator(OperatorProtocol, Object):
         self.mongo_manager.initialise_replica_set()
         self.mongo_manager.initialise_charm_admin_users()
         logger.info("Manage client relation users")
-        try:
-            if self.state.is_role(MongoDBRoles.REPLICATION):
-                for relation in self.state.client_relations:
-                    self.mongo_manager.reconcile_mongo_users_and_dbs(relation)
-            elif self.state.is_role(MongoDBRoles.CONFIG_SERVER):
-                for relation in self.state.cluster_relations:
-                    self.mongo_manager.reconcile_mongo_users_and_dbs(relation)
-        except DatabaseRequestedHasNotRunYetError:
-            logger.info(
-                "Database requested has not run yet. Users and DBs will be reconciled later."
-            )
+        relations = (
+            self.state.client_relations
+            if self.state.is_role(MongoDBRoles.REPLICATION)
+            else self.state.cluster_relations
+            if self.state.is_role(MongoDBRoles.CONFIG_SERVER)
+            else set()
+        )
+        for relation in relations:
+            try:
+                self.mongo_manager.reconcile_mongo_users_and_dbs(relation)
+            except DatabaseRequestedHasNotRunYetError:
+                logger.info(
+                    "Database requested has not run yet. Users and DBs will be reconciled later."
+                )
         self.state.app_peer_data.db_initialised = True
 
     @property
